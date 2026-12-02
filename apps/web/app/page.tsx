@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import QueueCard, {
   type Queue,
+  type TicketDetails,
 } from "../components/QueueCard";
 
 const API_URL = "http://localhost:4000";
@@ -12,13 +13,21 @@ const STORAGE_KEY = "queueless:saved-tickets:v1";
 
 type SavedTickets = Record<string, string>;
 
-type TicketResponse = {
-  ticketId?: string;
-  waitingCount?: number;
+type ApiMessage = {
   message?: string | string[];
 };
 
-function getErrorMessage(data: TicketResponse): string {
+type JoinResponse = TicketDetails & {
+  message: string;
+  waitingCount: number;
+};
+
+type CancelResponse = {
+  message: string;
+  waitingCount: number;
+};
+
+function getErrorMessage(data: ApiMessage): string {
   if (Array.isArray(data.message)) {
     return data.message.join(", ");
   }
@@ -30,38 +39,89 @@ export default function Home() {
   const [queues, setQueues] = useState<Queue[]>([]);
   const [savedTickets, setSavedTickets] =
     useState<SavedTickets>({});
+  const [ticketDetails, setTicketDetails] =
+    useState<Record<string, TicketDetails>>({});
 
   const [loading, setLoading] = useState(true);
   const [ticketsLoaded, setTicketsLoaded] = useState(false);
-  const [busyQueueId, setBusyQueueId] = useState<string | null>(null);
+  const [busyQueueId, setBusyQueueId] =
+    useState<string | null>(null);
   const [busyAction, setBusyAction] =
     useState<"join" | "cancel" | null>(null);
 
   const [error, setError] = useState("");
 
-  const loadQueues = useCallback(async () => {
-    try {
-      const response = await fetch(`${API_URL}/queues`, {
-        cache: "no-store",
-      });
+  const refreshData = useCallback(
+    async (tickets: SavedTickets) => {
+      setLoading(true);
 
-      if (!response.ok) {
-        throw new Error("Unable to load queues");
+      try {
+        const response = await fetch(`${API_URL}/queues`, {
+          cache: "no-store",
+        });
+
+        if (!response.ok) {
+          throw new Error("Unable to load queues");
+        }
+
+        const data: Queue[] = await response.json();
+        setQueues(data);
+
+        const results = await Promise.all(
+          Object.entries(tickets).map(
+            async ([queueId, ticketId]) => {
+              try {
+                const ticketResponse = await fetch(
+                  `${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`,
+                  { cache: "no-store" }
+                );
+
+                if (!ticketResponse.ok) {
+                  return null;
+                }
+
+                const details: TicketDetails =
+                  await ticketResponse.json();
+
+                return {
+                  queueId,
+                  details,
+                };
+              } catch {
+                return null;
+              }
+            }
+          )
+        );
+
+        const updatedDetails: Record<
+          string,
+          TicketDetails
+        > = {};
+
+        for (const result of results) {
+          if (result) {
+            updatedDetails[result.queueId] =
+              result.details;
+          }
+        }
+
+        setTicketDetails(updatedDetails);
+        setError("");
+      } catch {
+        setError(
+          "Cannot reach the QueueLess API. Check that NestJS is running on port 4000."
+        );
+      } finally {
+        setLoading(false);
       }
-
-      const data: Queue[] = await response.json();
-      setQueues(data);
-      setError("");
-    } catch {
-      setError(
-        "Cannot connect to the QueueLess API. Check that NestJS is running on port 4000."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
+    let storedTickets: SavedTickets = {};
+
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
 
@@ -73,25 +133,23 @@ export default function Home() {
           typeof parsed === "object" &&
           !Array.isArray(parsed)
         ) {
-          const validTickets = Object.fromEntries(
+          storedTickets = Object.fromEntries(
             Object.entries(parsed).filter(
               ([key, value]) =>
                 typeof key === "string" &&
                 typeof value === "string"
             )
           ) as SavedTickets;
-
-          setSavedTickets(validTickets);
         }
       }
     } catch {
       console.warn("Could not load saved tickets");
-    } finally {
-      setTicketsLoaded(true);
     }
 
-    void loadQueues();
-  }, [loadQueues]);
+    setSavedTickets(storedTickets);
+    setTicketsLoaded(true);
+    void refreshData(storedTickets);
+  }, [refreshData]);
 
   function saveTickets(tickets: SavedTickets) {
     setSavedTickets(tickets);
@@ -102,20 +160,14 @@ export default function Home() {
         JSON.stringify(tickets)
       );
     } catch {
-      setError(
-        "Ticket information could not be saved to this device."
-      );
+      setError("Unable to save tickets on this device.");
     }
   }
 
   function updateWaitingCount(
     queueId: string,
-    waitingCount?: number
+    waitingCount: number
   ) {
-    if (typeof waitingCount !== "number") {
-      return;
-    }
-
     setQueues((previous) =>
       previous.map((queue) =>
         queue.id === queueId
@@ -140,22 +192,36 @@ export default function Home() {
         { method: "POST" }
       );
 
-      const data: TicketResponse = await response.json();
+      const data = await response.json();
 
       if (!response.ok) {
         throw new Error(getErrorMessage(data));
       }
 
-      if (!data.ticketId) {
-        throw new Error("The API did not return a ticket ID");
+      const ticket = data as JoinResponse;
+
+      if (!ticket.ticketId) {
+        throw new Error("API did not return a ticket ID");
       }
 
       saveTickets({
         ...savedTickets,
-        [queueId]: data.ticketId,
+        [queueId]: ticket.ticketId,
       });
 
-      updateWaitingCount(queueId, data.waitingCount);
+      setTicketDetails((previous) => ({
+        ...previous,
+        [queueId]: {
+          ticketId: ticket.ticketId,
+          ticketNumber: ticket.ticketNumber,
+          queueId: ticket.queueId,
+          status: ticket.status,
+          position: ticket.position,
+          peopleAhead: ticket.peopleAhead,
+        },
+      }));
+
+      updateWaitingCount(queueId, ticket.waitingCount);
     } catch (err) {
       setError(
         err instanceof Error
@@ -186,17 +252,26 @@ export default function Home() {
         { method: "POST" }
       );
 
-      const data: TicketResponse = await response.json();
+      const data = await response.json();
 
       if (!response.ok) {
         throw new Error(getErrorMessage(data));
       }
 
+      const result = data as CancelResponse;
+
       const updatedTickets = { ...savedTickets };
       delete updatedTickets[queueId];
 
       saveTickets(updatedTickets);
-      updateWaitingCount(queueId, data.waitingCount);
+
+      setTicketDetails((previous) => {
+        const next = { ...previous };
+        delete next[queueId];
+        return next;
+      });
+
+      updateWaitingCount(queueId, result.waitingCount);
     } catch (err) {
       setError(
         err instanceof Error
@@ -207,6 +282,19 @@ export default function Home() {
       setBusyQueueId(null);
       setBusyAction(null);
     }
+  }
+
+  function forgetTicket(queueId: string) {
+    const updatedTickets = { ...savedTickets };
+    delete updatedTickets[queueId];
+
+    saveTickets(updatedTickets);
+
+    setTicketDetails((previous) => {
+      const next = { ...previous };
+      delete next[queueId];
+      return next;
+    });
   }
 
   return (
@@ -229,10 +317,11 @@ export default function Home() {
 
           <button
             type="button"
-            onClick={() => void loadQueues()}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100"
+            disabled={loading || busyQueueId !== null}
+            onClick={() => void refreshData(savedTickets)}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
           >
-            Refresh
+            {loading ? "Refreshing..." : "Refresh"}
           </button>
         </div>
 
@@ -245,26 +334,30 @@ export default function Home() {
           </div>
         )}
 
-        {(loading || !ticketsLoaded) && (
-          <p className="text-slate-500">
-            Loading queues...
-          </p>
-        )}
+        {(loading || !ticketsLoaded) &&
+          queues.length === 0 && (
+            <p className="text-slate-500">
+              Loading queues...
+            </p>
+          )}
 
-        {!loading && ticketsLoaded && queues.length === 0 && (
-          <p className="text-slate-500">
-            No queues available.
-          </p>
-        )}
+        {!loading &&
+          ticketsLoaded &&
+          queues.length === 0 && (
+            <p className="text-slate-500">
+              No queues available.
+            </p>
+          )}
 
-        {!loading && ticketsLoaded && (
+        {ticketsLoaded && queues.length > 0 && (
           <div className="grid gap-6 md:grid-cols-2">
             {queues.map((queue) => (
               <QueueCard
                 key={queue.id}
                 queue={queue}
                 ticketId={savedTickets[queue.id]}
-                busy={busyQueueId !== null}
+                ticket={ticketDetails[queue.id]}
+                busy={busyQueueId !== null || loading}
                 busyAction={
                   busyQueueId === queue.id
                     ? busyAction
@@ -272,15 +365,17 @@ export default function Home() {
                 }
                 onJoin={joinQueue}
                 onCancel={cancelTicket}
+                onForget={forgetTicket}
               />
             ))}
           </div>
         )}
 
         <p className="mt-8 text-xs text-slate-500">
-          Development version: tickets are stored locally
-          on this device. Secure ticket ownership and
-          live status verification are coming later.
+          Queue positions update when you refresh.
+          Ticket references are saved on this device.
+          Authentication and secure ticket ownership
+          are not yet implemented.
         </p>
       </div>
     </main>

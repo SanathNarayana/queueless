@@ -25,22 +25,25 @@ enum TicketStatus {
 }
 
 model Queue {
-  id        String      @id @default(uuid()) @db.Uuid
-  slug      String      @unique
-  name      String
-  status    QueueStatus @default(OPEN)
-  tickets   Ticket[]
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  id               String      @id @default(uuid()) @db.Uuid
+  slug             String      @unique
+  name             String
+  status           QueueStatus @default(OPEN)
+  nextTicketNumber Int         @default(1)
+  tickets          Ticket[]
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
 }
 
 model Ticket {
   id        String       @id @default(uuid()) @db.Uuid
   queueId   String       @db.Uuid
   queue     Queue        @relation(fields: [queueId], references: [id])
+  number    Int?
   status    TicketStatus @default(WAITING)
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
+  @@unique([queueId, number])
   @@index([queueId, status, createdAt])
 }
