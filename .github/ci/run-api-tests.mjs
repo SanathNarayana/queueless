@@ -8,14 +8,12 @@ import { fileURLToPath } from 'node:url';
 
 const api = fileURLToPath(new URL('../../apps/api/', import.meta.url));
 const database = 'postgresql://queueless_ci:ci_only_password@127.0.0.1:5432/queueless_ci?schema=public';
-const staffKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 assert.equal(process.env.CI, 'true', 'This runner is exclusively for disposable CI');
 assert.equal(process.env.NODE_ENV, 'test');
 assert.ok(process.env.DATABASE_URL === database, 'Refusing a non-CI database');
-assert.ok(process.env.STAFF_API_KEY === staffKey, 'Refusing a non-test staff key');
 assert.equal(process.env.PORT, '4000');
 assert.ok(await readFile(new URL('../../apps/api/.env', import.meta.url), 'utf8') ===
-  `DATABASE_URL=${database}\nSTAFF_API_KEY=${staffKey}\n`, 'Refusing an existing/non-test environment file');
+  `DATABASE_URL=${database}\n`, 'Refusing an existing/non-test environment file');
 
 // Refuse a pre-existing listener before any HTTP tests can reach the wrong API.
 await new Promise((resolve, reject) => {
@@ -51,7 +49,7 @@ try {
   console.log('PASS API root and empty-database HTTP smoke tests');
 
   // Sequential execution keeps the suites' preservation fingerprints independent.
-  for (const script of ['scripts/test-guest-sessions.mjs', 'scripts/test-workflows.mjs']) {
+  for (const script of ['scripts/test-guest-sessions.mjs', 'scripts/test-workflows.mjs', 'scripts/test-staff-auth.mjs']) {
     const result = spawnSync(process.execPath, [script], { cwd: api, stdio: 'inherit', timeout: 120000 });
     if (result.error) throw result.error;
     assert.equal(result.status, 0, `CI suite failed: ${script}`);

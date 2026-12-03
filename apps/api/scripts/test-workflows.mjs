@@ -1,3 +1,4 @@
+import { staffFixture, trusted as staffTrusted } from './staff-test-fixture.mjs';
 // Run against the local API after `npm run build`; only uniquely named test queues are changed.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,8 +10,8 @@ import { resolve } from 'node:path';
 const apiRoot = process.env.QUEUELESS_TEST_API_ROOT ?? resolve(fileURLToPath(new URL('..', import.meta.url)));
 const require = createRequire(resolve(apiRoot, 'package.json'));
 const { parse } = require('dotenv');
-const env = parse(readFileSync(resolve(apiRoot, '.env')));
-assert.ok(env.DATABASE_URL && env.STAFF_API_KEY, 'Local API environment must be configured');
+const env = { ...parse(readFileSync(resolve(apiRoot, '.env'))), ...process.env };
+assert.ok(env.DATABASE_URL, 'Local API environment must be configured');
 const database = new URL(env.DATABASE_URL);
 assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(database.hostname), 'Tests require a local database');
 const base = process.env.QUEUELESS_TEST_API_URL ?? 'http://localhost:4000';
@@ -21,7 +22,8 @@ const { PrismaPg } = require('@prisma/adapter-pg');
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: env.DATABASE_URL }) });
 let guestCookie = '';
 const sessionIds = new Set();
-const staffHeaders = { 'x-staff-key': env.STAFF_API_KEY };
+let staffTest;
+let staffHeaders;
 const token = randomUUID();
 const queueIds = [];
 let assertions = 0;
@@ -30,7 +32,7 @@ function check(actual, expected, label) { assert.deepEqual(actual, expected, lab
 function ok(value, label) { assert.ok(value, label); assertions++; }
 async function request(path, { method = 'GET', staff = false, headers, status = 200 } = {}) {
   const response = await fetch(base + path, { method, headers: {
-    Origin: 'http://localhost:3000', 'x-queueless-csrf': '1',
+    Origin: staffTrusted.Origin, 'x-queueless-csrf': '1',
     ...(guestCookie ? { Cookie: guestCookie } : {}),
     ...(headers ?? (staff ? staffHeaders : {})),
   } });
@@ -65,6 +67,7 @@ async function serve(q, t, status = 201) { return request(q.path + '/tickets/' +
 async function cancel(q, t, status = 201) { return request(q.path + '/tickets/' + t.ticketId + '/cancel', { method: 'POST', status }); }
 
 try {
+  staffTest = await staffFixture(db, base); staffHeaders = staffTest.headers;
   originalFingerprint = await fingerprint();
   const q = await fixture('workflow');
   const other = await fixture('other');
@@ -113,7 +116,7 @@ try {
   for (const [path, method] of [[q.path + '/staff', 'GET'], [q.path + '/call-next', 'POST'], [q.path + '/tickets/' + fourth.ticketId + '/serve', 'POST']]) {
     await request(path, { method, status: 401 });
     await request(path, { method, headers: { 'x-staff-key': 'invalid-development-test-key' }, status: 401 });
-    await request(path, { method, headers: { 'x-staff-key': 'z'.repeat(env.STAFF_API_KEY.length) }, status: 401 });
+    await request(path, { method, headers: { 'x-staff-key': 'z'.repeat(64) }, status: 401 });
   }
   await request(q.path + '/tickets/not-a-uuid', { status: 400 });
   await request(q.path + '/tickets/not-a-uuid/cancel', { method: 'POST', status: 400 });
@@ -127,12 +130,12 @@ try {
   await serve(q, unknown, 409);
   await request('/queues/step19-missing-' + token + '/staff', { staff: true, status: 404 });
   await request('/queues/step19-missing-' + token + '/join', { method: 'POST', status: 404 });
-  console.log('PASS missing/incorrect staff keys, malformed UUIDs, unknown and cross-queue tickets');
+  console.log('PASS missing sessions and rejected legacy keys, malformed UUIDs, unknown and cross-queue tickets');
 
-  const cors = await fetch(base + q.path + '/call-next', { method: 'OPTIONS', headers: { Origin: 'http://localhost:3000', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'x-staff-key' } });
+  const cors = await fetch(base + q.path + '/call-next', { method: 'OPTIONS', headers: { Origin: staffTrusted.Origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'x-queueless-csrf' } });
   check(cors.status, 204, 'Preflight status');
-  check(cors.headers.get('access-control-allow-origin'), 'http://localhost:3000', 'Allowed frontend origin');
-  ok(cors.headers.get('access-control-allow-headers').includes('x-staff-key'), 'Staff header allowed');
+  check(cors.headers.get('access-control-allow-origin'), staffTrusted.Origin, 'Allowed frontend origin');
+  ok(cors.headers.get('access-control-allow-headers').includes('x-queueless-csrf'), 'CSRF header allowed');
   const denied = await fetch(base + '/queues', { headers: { Origin: 'https://unrelated.invalid' } });
   ok(denied.headers.get('access-control-allow-origin') !== 'https://unrelated.invalid', 'Unrelated browser origin not granted');
   console.log('PASS CORS staff preflight and origin restriction');
@@ -156,7 +159,7 @@ try {
   const raceFirst = await join(race); await join(race);
   const raceResults = await Promise.all([
     fetch(base + race.path + '/call-next', { method: 'POST', headers: staffHeaders }),
-    fetch(base + race.path + '/tickets/' + raceFirst.ticketId + '/cancel', { method: 'POST', headers: { Cookie: guestCookie, Origin: 'http://localhost:3000', 'x-queueless-csrf': '1' } }),
+    fetch(base + race.path + '/tickets/' + raceFirst.ticketId + '/cancel', { method: 'POST', headers: { Cookie: guestCookie, Origin: staffTrusted.Origin, 'x-queueless-csrf': '1' } }),
   ]);
   ok(raceResults.every(r => [201, 409].includes(r.status)), 'Call/cancel race has controlled results');
   if (raceResults[0].status === 409) await call(race);
@@ -183,16 +186,8 @@ try {
   }
   console.log('PASS 210 concurrent ticket reads during cancellations');
 
-  // Exercise configuration failure without changing any environment file or running server.
-  const { StaffGuard } = await import(resolve(apiRoot, 'dist/Queues/staff.guard.js'));
-  const saved = process.env.STAFF_API_KEY;
-  try {
-    delete process.env.STAFF_API_KEY;
-    assert.throws(() => new StaffGuard().canActivate({}), error => error.getStatus() === 503); assertions++;
-  } finally {
-    if (saved === undefined) delete process.env.STAFF_API_KEY; else process.env.STAFF_API_KEY = saved;
-  }
-  console.log('PASS unconfigured staff guard fails closed');
+  await request('/staff/me', { status: 401 });
+  console.log('PASS session-only staff authentication; legacy keys rejected');
 } catch (error) {
   let message = error instanceof Error ? error.message : 'Unknown workflow test failure';
   for (const value of [env.STAFF_API_KEY, env.DATABASE_URL, database.password]) if (value) message = message.replaceAll(value, '[redacted]');
@@ -208,5 +203,5 @@ try {
     check(await db.queue.count({ where: { slug: { startsWith: `step19-${token}-` } } }), 0, 'Test queues removed');
     if (originalFingerprint) check(await fingerprint(), originalFingerprint, 'Pre-existing queue and ticket records unchanged');
     console.log(`CLEANUP verified; ${assertions} assertions; pre-existing records unchanged`);
-  } finally { await db.$disconnect(); }
+  } finally { if (staffTest) await staffTest.cleanup(); await db.$disconnect(); }
 }

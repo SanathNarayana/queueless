@@ -32,7 +32,6 @@ jobs:
       FRONTEND_ORIGIN: http://localhost:3000
       # Public, disposable test values. Never reference repository/production secrets.
       DATABASE_URL: postgresql://queueless_ci:ci_only_password@127.0.0.1:5432/queueless_ci?schema=public
-      STAFF_API_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     services:
       postgres:
         image: postgres:18
@@ -64,7 +63,7 @@ jobs:
         run: |
           test ! -e .env
           umask 077
-          printf 'DATABASE_URL=%s\nSTAFF_API_KEY=%s\n' "$DATABASE_URL" "$STAFF_API_KEY" > .env
+          printf 'DATABASE_URL=%s\n' "$DATABASE_URL" > .env
       - name: Validate Prisma and generate its client
         run: |
           npx prisma validate
@@ -74,6 +73,8 @@ jobs:
           npx prisma migrate deploy
           npx prisma migrate status
           npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - name: Verify upgrade preserves existing ticket data
+        run: node scripts/test-migration-safety.mjs
       - name: Lint committed API source
         # The local test/ directory is untracked and absent from a clean checkout.
         run: npx oxlint --type-aware src/
