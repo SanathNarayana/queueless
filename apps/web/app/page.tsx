@@ -3,6 +3,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import { QueueRefresh, startQueuePolling, retainIfEqual } from "../lib/queue-refresh";
+
 import QueueCard, {
   type Queue,
   type TicketDetails,
@@ -36,6 +38,7 @@ function getErrorMessage(data: ApiMessage): string {
 }
 
 export default function Home() {
+  const [refreshControl] = useState(() => new QueueRefresh());
   const [queues, setQueues] = useState<Queue[]>([]);
   const [savedTickets, setSavedTickets] =
     useState<SavedTickets>({});
@@ -52,71 +55,41 @@ export default function Home() {
   const [error, setError] = useState("");
 
   const refreshData = useCallback(
-    async (tickets: SavedTickets) => {
-      setLoading(true);
-
+    async (tickets: SavedTickets, foreground = false) => {
+      if (foreground) setLoading(true);
       try {
-        const response = await fetch(`${API_URL}/queues`, {
-          cache: "no-store",
-        });
-
-        if (!response.ok) {
-          throw new Error("Unable to load queues");
-        }
-
-        const data: Queue[] = await response.json();
-        setQueues(data);
-
-        const results = await Promise.all(
-          Object.entries(tickets).map(
-            async ([queueId, ticketId]) => {
+        await refreshControl.refresh(async (signal) => {
+          try {
+            const response = await fetch(`${API_URL}/queues`, { cache: "no-store", signal });
+            if (!response.ok) throw new Error("Unable to load queues");
+            const data: Queue[] = await response.json();
+            let failed = false;
+            const results = await Promise.all(Object.entries(tickets).map(async ([queueId, ticketId]) => {
               try {
-                const ticketResponse = await fetch(
-                  `${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`,
-                  { cache: "no-store" }
-                );
-
-                if (!ticketResponse.ok) {
-                  return null;
-                }
-
-                const details: TicketDetails =
-                  await ticketResponse.json();
-
-                return {
-                  queueId,
-                  details,
-                };
+                const response = await fetch(`${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`, { cache: "no-store", signal });
+                if (!response.ok) throw new Error("Unable to load ticket");
+                return [queueId, await response.json()] as [string, TicketDetails];
               } catch {
+                failed = true;
                 return null;
               }
-            }
-          )
-        );
-
-        const updatedDetails: Record<
-          string,
-          TicketDetails
-        > = {};
-
-        for (const result of results) {
-          if (result) {
-            updatedDetails[result.queueId] =
-              result.details;
+            }));
+            if (signal.aborted) return;
+            setQueues(previous => retainIfEqual(previous, data));
+            setTicketDetails(previous => {
+              const next = Object.fromEntries(Object.keys(tickets).filter(id => previous[id]).map(id => [id, previous[id]]));
+              for (const result of results) if (result) next[result[0]] = result[1];
+              return retainIfEqual(previous, next);
+            });
+            setError(failed ? "Some ticket updates failed. Showing the last available status; retrying automatically." : "");
+          } catch {
+            if (!signal.aborted || signal.reason?.name === "TimeoutError") setError("Connection lost. Showing the last available data; retrying automatically.");
           }
-        }
-
-        setTicketDetails(updatedDetails);
-        setError("");
-      } catch {
-        setError(
-          "Cannot reach the QueueLess API. Check that NestJS is running on port 4000."
-        );
+        });
       } finally {
-        setLoading(false);
+        if (foreground) setLoading(false);
       }
-    },
-    []
+    }, [refreshControl]
   );
 
   useEffect(() => {
@@ -147,13 +120,20 @@ export default function Home() {
         console.warn("Could not load saved tickets");
       }
 
-      await refreshData(storedTickets);
+      await refreshData(storedTickets, true);
       setSavedTickets(storedTickets);
       setTicketsLoaded(true);
     }
 
     void restoreTickets();
   }, [refreshData]);
+
+  useEffect(() => {
+    if (!ticketsLoaded) return;
+    return startQueuePolling(() => { void refreshData(savedTickets); }, () => refreshControl.invalidate());
+  }, [ticketsLoaded, savedTickets, refreshData, refreshControl]);
+
+  useEffect(() => () => refreshControl.invalidate(), [refreshControl]);
 
   function saveTickets(tickets: SavedTickets) {
     setSavedTickets(tickets);
@@ -182,18 +162,20 @@ export default function Home() {
   }
 
   async function joinQueue(queueId: string) {
-    if (busyQueueId || savedTickets[queueId]) {
+    if (refreshControl.actionPending || busyQueueId || savedTickets[queueId]) {
       return;
     }
 
+    const release = refreshControl.beginAction();
     setBusyQueueId(queueId);
     setBusyAction("join");
     setError("");
 
     try {
+      await refreshControl.waitForRead();
       const response = await fetch(
         `${API_URL}/queues/${queueId}/join`,
-        { method: "POST" }
+        { method: "POST", signal: AbortSignal.timeout(10000) }
       );
 
       const data = await response.json();
@@ -233,6 +215,7 @@ export default function Home() {
           : "Unable to join queue"
       );
     } finally {
+      release();
       setBusyQueueId(null);
       setBusyAction(null);
     }
@@ -242,18 +225,20 @@ export default function Home() {
     queueId: string,
     ticketId: string
   ) {
-    if (busyQueueId) {
+    if (refreshControl.actionPending || busyQueueId) {
       return;
     }
 
+    const release = refreshControl.beginAction();
     setBusyQueueId(queueId);
     setBusyAction("cancel");
     setError("");
 
     try {
+      await refreshControl.waitForRead();
       const response = await fetch(
         `${API_URL}/queues/${queueId}/tickets/${ticketId}/cancel`,
-        { method: "POST" }
+        { method: "POST", signal: AbortSignal.timeout(10000) }
       );
 
       const data = await response.json();
@@ -283,12 +268,14 @@ export default function Home() {
           : "Unable to cancel ticket"
       );
     } finally {
+      release();
       setBusyQueueId(null);
       setBusyAction(null);
     }
   }
 
   function forgetTicket(queueId: string) {
+    refreshControl.invalidate();
     const updatedTickets = { ...savedTickets };
     delete updatedTickets[queueId];
 
@@ -322,7 +309,7 @@ export default function Home() {
           <button
             type="button"
             disabled={loading || busyQueueId !== null}
-            onClick={() => void refreshData(savedTickets)}
+            onClick={() => void refreshData(savedTickets, true)}
             className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
           >
             {loading ? "Refreshing..." : "Refresh"}
@@ -376,7 +363,7 @@ export default function Home() {
         )}
 
         <p className="mt-8 text-xs text-slate-500">
-          Queue positions update when you refresh.
+          Queues and ticket status update every five seconds while this tab is visible.
           Ticket references are saved on this device.
           Authentication and secure ticket ownership
           are not yet implemented.

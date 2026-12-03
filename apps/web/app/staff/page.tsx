@@ -1,8 +1,9 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { QueueRefresh, startQueuePolling, retainIfEqual } from "../../lib/queue-refresh";
 
 const API_URL = "http://localhost:4000";
 
@@ -36,6 +37,8 @@ function ticketLabel(ticket: StaffTicket) {
 }
 
 export default function StaffPage() {
+  const [refreshControl] = useState(() => new QueueRefresh());
+  const [authenticated, setAuthenticated] = useState(false);
   const [queues, setQueues] = useState<QueueSummary[]>([]);
   const [queueId, setQueueId] = useState("");
   const [staffKey, setStaffKey] = useState("");
@@ -64,79 +67,67 @@ export default function StaffPage() {
     void loadQueues();
   }, []);
 
-  async function staffRequest<T>(
-    path: string,
-    method: "GET" | "POST"
-  ): Promise<T> {
+  const staffRequest = useCallback(async <T,>(path: string, method: "GET" | "POST", signal?: AbortSignal): Promise<T> => {
     const response = await fetch(`${API_URL}${path}`, {
-      method,
-      cache: "no-store",
-      headers: {
-        "x-staff-key": staffKey.trim(),
-      },
+      method, cache: "no-store", signal: signal ?? AbortSignal.timeout(10000),
+      headers: { "x-staff-key": staffKey.trim() },
     });
-
-    const result = await response.json();
-
-    if (!response.ok) {
-      const message = result?.message;
-
-      throw new Error(
-        Array.isArray(message)
-          ? message.join(", ")
-          : message || "Request failed"
-      );
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (response.status === 401 || response.status === 403) {
+      setAuthenticated(false);
+      setQueue(null);
+      throw new Error("Staff access expired or the key is invalid. Enter your key and load the queue again.");
     }
-
+    const result = await response.json();
+    if (!response.ok) throw new Error(Array.isArray(result?.message) ? result.message.join(", ") : result?.message || "Request failed");
     return result as T;
-  }
+  }, [staffKey]);
+
+  const refreshStaff = useCallback(async () => {
+    await refreshControl.refresh(async signal => {
+      try {
+        const result = await staffRequest<StaffQueue>(`/queues/${encodeURIComponent(queueId)}/staff`, "GET", signal);
+        if (signal.aborted) return;
+        setQueue(previous => retainIfEqual(previous, result));
+        setAuthenticated(true);
+        setError("");
+      } catch (error) {
+        if (!signal.aborted || signal.reason?.name === "TimeoutError") setError(error instanceof TypeError || signal.reason?.name === "TimeoutError" ? "Connection lost. Showing the last available data; retrying automatically." : error instanceof Error ? error.message : "Connection lost; retrying automatically.");
+      }
+    });
+  }, [queueId, staffRequest, refreshControl]);
+
+  useEffect(() => {
+    if (!authenticated || !queueId) return;
+    return startQueuePolling(() => { void refreshStaff(); }, () => refreshControl.invalidate());
+  }, [authenticated, queueId, refreshStaff, refreshControl]);
+
+  useEffect(() => () => refreshControl.invalidate(), [refreshControl]);
 
   async function loadStaffQueue() {
+    if (refreshControl.actionPending) return;
     if (!staffKey.trim() || !queueId) {
       setError("Enter a staff key and select a queue.");
       return;
     }
-
     setBusy(true);
-    setError("");
-
-    try {
-      const result = await staffRequest<StaffQueue>(
-        `/queues/${encodeURIComponent(queueId)}/staff`,
-        "GET"
-      );
-
-      setQueue(result);
-    } catch (err) {
-      setQueue(null);
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load queue"
-      );
-    } finally {
-      setBusy(false);
-    }
+    try { await refreshStaff(); } finally { setBusy(false); }
   }
 
   async function performAction(path: string) {
+    if (refreshControl.actionPending) return;
+    const release = refreshControl.beginAction();
     setBusy(true);
     setError("");
-
     try {
+      await refreshControl.waitForRead();
       await staffRequest(path, "POST");
-
-      const updated = await staffRequest<StaffQueue>(
-        `/queues/${encodeURIComponent(queueId)}/staff`,
-        "GET"
-      );
-
-      setQueue(updated);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Action failed"
-      );
+      const updated = await staffRequest<StaffQueue>(`/queues/${encodeURIComponent(queueId)}/staff`, "GET");
+      setQueue(previous => retainIfEqual(previous, updated));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Action failed. Refresh to check the latest state.");
     } finally {
+      release();
       setBusy(false);
     }
   }
@@ -185,6 +176,7 @@ export default function StaffPage() {
                 disabled={busy}
                 value={queueId}
                 onChange={(event) => {
+                  refreshControl.invalidate();
                   setQueueId(event.target.value);
                   setQueue(null);
                 }}
@@ -205,6 +197,8 @@ export default function StaffPage() {
                 disabled={busy}
                 value={staffKey}
                 onChange={(event) => {
+                  refreshControl.invalidate();
+                  setAuthenticated(false);
                   setStaffKey(event.target.value);
                   setQueue(null);
                 }}
