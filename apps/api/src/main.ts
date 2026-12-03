@@ -9,7 +9,7 @@ async function bootstrap() {
   app.enableCors({
     origin: frontendOrigin(),
     credentials: true,
-    allowedHeaders: ['Content-Type', 'x-staff-key', 'x-queueless-csrf'],
+    allowedHeaders: ['Content-Type', 'x-queueless-csrf'],
     methods: ['GET', 'POST', 'OPTIONS'],
   });
 

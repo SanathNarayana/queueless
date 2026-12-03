@@ -31,6 +31,7 @@ model Queue {
   status           QueueStatus @default(OPEN)
   nextTicketNumber Int         @default(1)
   tickets          Ticket[]
+  staffAssignments StaffQueueAssignment[]
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
 }
@@ -60,4 +61,50 @@ model Ticket {
   @@index([guestSessionId])
   @@unique([queueId, number])
   @@index([queueId, status, createdAt])
+}
+
+enum StaffRole {
+  STAFF
+  ADMIN
+}
+
+model StaffAccount {
+  id           String @id @default(uuid()) @db.Uuid
+  email        String @unique
+  name         String
+  passwordHash String
+  role         StaffRole @default(STAFF)
+  active       Boolean @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  sessions     StaffSession[]
+  assignments  StaffQueueAssignment[]
+}
+
+model StaffSession {
+  id        String @id @default(uuid()) @db.Uuid
+  tokenHash String @unique @db.Char(64)
+  accountId String @db.Uuid
+  account   StaffAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([accountId])
+  @@index([expiresAt])
+}
+
+model StaffQueueAssignment {
+  accountId String @db.Uuid
+  queueId   String @db.Uuid
+  account   StaffAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  queue     Queue @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  @@id([accountId, queueId])
+  @@index([queueId])
+}
+
+// Persisted, atomic limits work across API processes and restarts. No raw identifiers.
+model StaffLoginBucket {
+  key       String @id @db.Char(64)
+  attempts  Int
+  expiresAt DateTime
+  @@index([expiresAt])
 }

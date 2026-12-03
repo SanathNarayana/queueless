@@ -6,11 +6,12 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 
+import { StaffAuthService } from '../staff/staff-auth.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 @Injectable()
 export class QueuesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly staffAuth: StaffAuthService) {}
 
   // List all queues and count waiting tickets.
   async getQueues() {
@@ -39,51 +40,54 @@ export class QueuesService {
   }
 
   // Read staff queue data without modifying tickets.
-  async getStaffQueue(queueSlug: string) {
-    const queue = await this.prisma.queue.findUnique({
-      where: { slug: queueSlug },
-      select: {
-        name: true,
-        tickets: {
-          where: {
-            status: { in: ['WAITING', 'CALLED'] },
-          },
-          orderBy: [
-            { createdAt: 'asc' },
-            { id: 'asc' },
-          ],
-          select: {
-            id: true,
-            number: true,
-            status: true,
+  async getStaffQueue(queueSlug: string, sessionId: string) {
+    return this.prisma.$transaction(async tx => {
+      await this.staffAuth.authorize(tx, sessionId, queueSlug);
+      const queue = await tx.queue.findUnique({
+        where: { slug: queueSlug },
+        select: {
+          name: true,
+          tickets: {
+            where: {
+              status: { in: ['WAITING', 'CALLED'] },
+            },
+            orderBy: [
+              { createdAt: 'asc' },
+              { id: 'asc' },
+            ],
+            select: {
+              id: true,
+              number: true,
+              status: true,
+            },
           },
         },
-      },
+      });
+
+      if (!queue) {
+        throw new NotFoundException('Queue not found');
+      }
+
+      const tickets = queue.tickets.map((ticket) => ({
+        ticketId: ticket.id,
+        ticketNumber: ticket.number,
+        status: ticket.status.toLowerCase(),
+      }));
+
+      const waitingTickets = tickets.filter(
+        (ticket) => ticket.status === 'waiting',
+      );
+
+      return {
+        queueId: queueSlug,
+        queueName: queue.name,
+        waitingCount: waitingTickets.length,
+        calledTicket:
+          tickets.find((ticket) => ticket.status === 'called') ??
+          null,
+        waitingTickets,
+      };
     });
-
-    if (!queue) {
-      throw new NotFoundException('Queue not found');
-    }
-
-    const tickets = queue.tickets.map((ticket) => ({
-      ticketId: ticket.id,
-      ticketNumber: ticket.number,
-      status: ticket.status.toLowerCase(),
-    }));
-
-    const waitingTickets = tickets.filter(
-      (ticket) => ticket.status === 'waiting',
-    );
-
-    return {
-      queueId: queueSlug,
-      queueName: queue.name,
-      waitingCount: waitingTickets.length,
-      calledTicket:
-        tickets.find((ticket) => ticket.status === 'called') ??
-        null,
-      waitingTickets,
-    };
   }
 
   // Retrieve a ticket and calculate its position.
@@ -263,10 +267,11 @@ export class QueuesService {
   }
 
   // STAFF: Call the next waiting ticket.
-  async callNext(queueSlug: string) {
+  async callNext(queueSlug: string, sessionId: string) {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
+          await this.staffAuth.authorize(tx, sessionId, queueSlug);
           const queue = await tx.queue.findUnique({
             where: { slug: queueSlug },
             select: {
@@ -360,37 +365,40 @@ export class QueuesService {
   }
 
   // STAFF: Mark a called ticket as served.
-  async serveTicket(queueSlug: string, ticketId: string) {
-    const queue = await this.prisma.queue.findUnique({
-      where: { slug: queueSlug },
+  async serveTicket(queueSlug: string, ticketId: string, sessionId: string) {
+    return this.prisma.$transaction(async tx => {
+      await this.staffAuth.authorize(tx, sessionId, queueSlug);
+      const queue = await tx.queue.findUnique({
+        where: { slug: queueSlug },
+      });
+
+      if (!queue) {
+        throw new NotFoundException('Queue not found');
+      }
+
+      const result = await tx.ticket.updateMany({
+        where: {
+          id: ticketId,
+          queueId: queue.id,
+          status: 'CALLED',
+        },
+        data: {
+          status: 'SERVED',
+        },
+      });
+
+      if (result.count !== 1) {
+        throw new ConflictException(
+          'Ticket not found or not currently called',
+        );
+      }
+
+      return {
+        message: 'Ticket marked as served',
+        queueId: queue.slug,
+        ticketId,
+        status: 'served',
+      };
     });
-
-    if (!queue) {
-      throw new NotFoundException('Queue not found');
-    }
-
-    const result = await this.prisma.ticket.updateMany({
-      where: {
-        id: ticketId,
-        queueId: queue.id,
-        status: 'CALLED',
-      },
-      data: {
-        status: 'SERVED',
-      },
-    });
-
-    if (result.count !== 1) {
-      throw new ConflictException(
-        'Ticket not found or not currently called',
-      );
-    }
-
-    return {
-      message: 'Ticket marked as served',
-      queueId: queue.slug,
-      ticketId,
-      status: 'served',
-    };
   }
 }

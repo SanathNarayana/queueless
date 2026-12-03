@@ -1,3 +1,4 @@
+import { staffFixture, trusted as staffTrusted } from './staff-test-fixture.mjs';
 // Build the API and start it locally before running this isolated security suite.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,15 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const require = createRequire(resolve(root, 'package.json'));
-const env = require('dotenv').parse(readFileSync(resolve(root, '.env')));
+const env = { ...require('dotenv').parse(readFileSync(resolve(root, '.env'))), ...process.env };
 const connection = new URL(env.DATABASE_URL);
 assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(connection.hostname), 'Local database required');
 const { PrismaClient } = await import(resolve(root, 'dist/generated/prisma/client.js'));
 const { PrismaPg } = require('@prisma/adapter-pg');
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: env.DATABASE_URL }) });
-const base = 'http://localhost:4000';
-const trusted = { Origin: 'http://localhost:3000', 'x-queueless-csrf': '1' };
-const staffHeaders = { 'x-staff-key': env.STAFF_API_KEY };
+const base = process.env.QUEUELESS_TEST_API_URL ?? 'http://localhost:4000';
+const trusted = staffTrusted;
+let staffTest;
+let staffHeaders;
 const token = randomUUID();
 const ids = [], sessions = new Set(), issuedTokens = [];
 let assertions = 0, before;
@@ -47,6 +49,7 @@ async function request(path, { method = 'GET', headers = {}, body, status = 200 
 const customer = cookie => ({ ...trusted, Cookie: cookie });
 async function join(q, cookie, extra = {}) { return request(q.path + '/join', { method: 'POST', headers: cookie ? customer(cookie) : trusted, status: 201, ...extra }); }
 try {
+  staffTest = await staffFixture(db, base); staffHeaders = staffTest.headers;
   before = await fingerprint();
   const initialSessionCount = await db.guestSession.count();
   const q = await fixture('owners'), other = await fixture('other'), legacyQ = await fixture('legacy');
@@ -163,5 +166,5 @@ try {
     });
     if (before) check(await fingerprint(), before, 'Existing queues, tickets and sessions unchanged');
     console.log(`CLEANUP verified; ${assertions} security assertions; existing records unchanged`);
-  } finally { await db.$disconnect(); }
+  } finally { if (staffTest) await staffTest.cleanup(); await db.$disconnect(); }
 }

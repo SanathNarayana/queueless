@@ -18,6 +18,8 @@ import { GuestCsrfGuard } from '../guest/guest-csrf.guard.js';
 
 import { QueuesService } from './queues.service.js';
 import { StaffGuard } from './staff.guard.js';
+import { StaffCsrfGuard } from '../staff/staff.guards.js';
+import type { StaffRequest } from '../staff/staff-auth.service.js';
 
 @Controller('queues')
 export class QueuesController {
@@ -35,8 +37,8 @@ export class QueuesController {
   // Staff: Retrieve waiting and called tickets.
   @UseGuards(StaffGuard)
   @Get(':id/staff')
-  getStaffQueue(@Param('id') id: string) {
-    return this.queuesService.getStaffQueue(id);
+  getStaffQueue(@Param('id') id: string, @Req() request: StaffRequest) {
+    return this.queuesService.getStaffQueue(id, request.staffSessionId);
   }
 
   // Customer: Join a queue.
@@ -73,19 +75,20 @@ export class QueuesController {
   }
 
   // Staff: Call next waiting customer.
-  @UseGuards(StaffGuard)
+  @UseGuards(StaffGuard, StaffCsrfGuard)
   @Post(':id/call-next')
-  callNext(@Param('id') id: string) {
-    return this.queuesService.callNext(id);
+  callNext(@Param('id') id: string, @Req() request: StaffRequest) {
+    return this.queuesService.callNext(id, request.staffSessionId);
   }
 
   // Staff: Mark a called customer as served.
-  @UseGuards(StaffGuard)
+  @UseGuards(StaffGuard, StaffCsrfGuard)
   @Post(':id/tickets/:ticketId/serve')
   serveTicket(
+    @Req() request: StaffRequest,
     @Param('id') id: string,
     @Param('ticketId', new ParseUUIDPipe()) ticketId: string,
   ) {
-    return this.queuesService.serveTicket(id, ticketId);
+    return this.queuesService.serveTicket(id, ticketId, request.staffSessionId);
   }
 }

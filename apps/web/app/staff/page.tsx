@@ -1,25 +1,35 @@
-
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { QueueRefresh, startQueuePolling, retainIfEqual } from "../../lib/queue-refresh";
+import {
+  QueueRefresh,
+  startQueuePolling,
+  retainIfEqual,
+} from "../../lib/queue-refresh";
+import { StaffAccounts } from "../../components/StaffAccounts";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
-
-type QueueSummary = {
+class StaffRequestError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+type Identity = {
   id: string;
+  email: string;
   name: string;
-  status: string;
-  waitingCount: number;
+  role: "STAFF" | "ADMIN";
 };
-
+type QueueSummary = { id: string; name: string; status: string };
 type StaffTicket = {
   ticketId: string;
   ticketNumber: number | null;
   status: string;
 };
-
 type StaffQueue = {
   queueId: string;
   queueName: string;
@@ -27,123 +37,243 @@ type StaffQueue = {
   calledTicket: StaffTicket | null;
   waitingTickets: StaffTicket[];
 };
-
 function ticketLabel(ticket: StaffTicket) {
-  if (ticket.ticketNumber === null) {
-    return `Legacy (${ticket.ticketId.slice(0, 8)})`;
-  }
-
-  return `#${String(ticket.ticketNumber).padStart(3, "0")}`;
+  return ticket.ticketNumber === null
+    ? `Legacy (${ticket.ticketId.slice(0, 8)})`
+    : `#${String(ticket.ticketNumber).padStart(3, "0")}`;
 }
-
 export default function StaffPage() {
-  const [refreshControl] = useState(() => new QueueRefresh());
-  const [authenticated, setAuthenticated] = useState(false);
+  const [control] = useState(() => new QueueRefresh());
+  const [user, setUser] = useState<Identity | null>(null);
+  const [restoring, setRestoring] = useState(true);
   const [queues, setQueues] = useState<QueueSummary[]>([]);
   const [queueId, setQueueId] = useState("");
-  const [staffKey, setStaffKey] = useState("");
   const [queue, setQueue] = useState<StaffQueue | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const authBusy = useRef(false);
+
+  const request = useCallback(
+    async <T,>(
+      path: string,
+      method: "GET" | "POST" = "GET",
+      body?: unknown,
+      signal?: AbortSignal,
+    ): Promise<T> => {
+      const response = await fetch(`${API_URL}${path}`, {
+        method,
+        credentials: "include",
+        cache: "no-store",
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
+          : AbortSignal.timeout(10000),
+        headers:
+          method === "POST"
+            ? { "Content-Type": "application/json", "x-queueless-csrf": "1" }
+            : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      if (response.status === 401 && path !== "/staff/login") {
+        throw new StaffRequestError(
+          401,
+          "Your staff session has ended. Please sign in again.",
+        );
+      }
+      if (response.status === 403)
+        throw new StaffRequestError(
+          403,
+          "You don’t have permission for this action. Refresh your queue list or contact an administrator.",
+        );
+      if (response.status === 429)
+        throw new Error(
+          "Too many login attempts. Please try again in 15 minutes.",
+        );
+      const data = await response.json();
+      if (!response.ok)
+        throw new Error(
+          typeof data.message === "string"
+            ? data.message
+            : "Request failed. Please try again.",
+        );
+      return data as T;
+    },
+    [],
+  );
 
   useEffect(() => {
-    async function loadQueues() {
-      try {
-        const response = await fetch(`${API_URL}/queues`);
-
-        if (!response.ok) {
-          throw new Error("Cannot load queues");
+    const abort = new AbortController();
+    void request<Identity>("/staff/me", "GET", undefined, abort.signal)
+      .then((identity) => {
+        if (!abort.signal.aborted) {
+          setUser(identity);
+          setError("");
         }
+      })
+      .catch((error) => {
+        if (
+          !abort.signal.aborted &&
+          (error instanceof TypeError ||
+            (error instanceof DOMException && error.name === "TimeoutError"))
+        )
+          setError(
+            "Cannot connect. Retry signing in when the connection returns.",
+          );
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setRestoring(false);
+      });
+    return () => abort.abort();
+  }, [request]);
 
-        const data: QueueSummary[] = await response.json();
-
-        setQueues(data);
-        setQueueId(data[0]?.id ?? "");
-      } catch {
-        setError("Cannot connect to the NestJS API.");
-      }
-    }
-
-    void loadQueues();
-  }, []);
-
-  const staffRequest = useCallback(async <T,>(path: string, method: "GET" | "POST", signal?: AbortSignal): Promise<T> => {
-    const response = await fetch(`${API_URL}${path}`, {
-      method, cache: "no-store", signal: signal ?? AbortSignal.timeout(10000),
-      headers: { "x-staff-key": staffKey.trim() },
-    });
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    if (response.status === 401 || response.status === 403) {
-      setAuthenticated(false);
-      setQueue(null);
-      throw new Error("Staff access expired or the key is invalid. Enter your key and load the queue again.");
-    }
-    const result = await response.json();
-    if (!response.ok) throw new Error(Array.isArray(result?.message) ? result.message.join(", ") : result?.message || "Request failed");
-    return result as T;
-  }, [staffKey]);
-
-  const refreshStaff = useCallback(async () => {
-    await refreshControl.refresh(async signal => {
+  const refresh = useCallback(async () => {
+    await control.refresh(async (signal) => {
       try {
-        const result = await staffRequest<StaffQueue>(`/queues/${encodeURIComponent(queueId)}/staff`, "GET", signal);
+        const available = await request<QueueSummary[]>(
+          "/staff/queues",
+          "GET",
+          undefined,
+          signal,
+        );
         if (signal.aborted) return;
-        setQueue(previous => retainIfEqual(previous, result));
-        setAuthenticated(true);
-        setError("");
+        setQueues((previous) => retainIfEqual(previous, available));
+        const selected = available.some((q) => q.id === queueId)
+          ? queueId
+          : (available[0]?.id ?? "");
+        if (selected !== queueId) {
+          setQueue(null);
+          setQueueId(selected);
+        }
+        if (!selected) {
+          setQueue(null);
+          setError("");
+          return;
+        }
+        const data = await request<StaffQueue>(
+          `/queues/${encodeURIComponent(selected)}/staff`,
+          "GET",
+          undefined,
+          signal,
+        );
+        if (!signal.aborted) {
+          setQueue((previous) => retainIfEqual(previous, data));
+          setError("");
+        }
       } catch (error) {
-        if (!signal.aborted || signal.reason?.name === "TimeoutError") setError(error instanceof TypeError || signal.reason?.name === "TimeoutError" ? "Connection lost. Showing the last available data; retrying automatically." : error instanceof Error ? error.message : "Connection lost; retrying automatically.");
+        if (!signal.aborted && error instanceof StaffRequestError) {
+          setQueue(null);
+          if (error.status === 401) {
+            setUser(null);
+            setQueues([]);
+            setQueueId("");
+          }
+        }
+        if (!signal.aborted || signal.reason?.name === "TimeoutError")
+          setError(
+            error instanceof TypeError || signal.reason?.name === "TimeoutError"
+              ? "Connection lost. Showing the last available data; retrying automatically."
+              : error instanceof Error
+                ? error.message
+                : "Cannot refresh queue.",
+          );
       }
     });
-  }, [queueId, staffRequest, refreshControl]);
+  }, [control, queueId, request]);
 
   useEffect(() => {
-    if (!authenticated || !queueId) return;
-    return startQueuePolling(() => { void refreshStaff(); }, () => refreshControl.invalidate());
-  }, [authenticated, queueId, refreshStaff, refreshControl]);
+    if (!user) return;
+    let active = true;
+    void control
+      .waitForRead()
+      .catch(() => {})
+      .then(() => {
+        if (active) void refresh();
+      });
+    const stop = startQueuePolling(
+      () => {
+        void refresh();
+      },
+      () => control.invalidate(),
+    );
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [user, refresh, control]);
 
-  useEffect(() => () => refreshControl.invalidate(), [refreshControl]);
-
-  async function loadStaffQueue() {
-    if (refreshControl.actionPending) return;
-    if (!staffKey.trim() || !queueId) {
-      setError("Enter a staff key and select a queue.");
-      return;
-    }
-    setBusy(true);
-    try { await refreshStaff(); } finally { setBusy(false); }
-  }
-
-  async function performAction(path: string) {
-    if (refreshControl.actionPending) return;
-    const release = refreshControl.beginAction();
+  async function login(event: React.FormEvent) {
+    event.preventDefault();
+    if (authBusy.current) return;
+    authBusy.current = true;
     setBusy(true);
     setError("");
     try {
-      await refreshControl.waitForRead();
-      await staffRequest(path, "POST");
-      const updated = await staffRequest<StaffQueue>(`/queues/${encodeURIComponent(queueId)}/staff`, "GET");
-      setQueue(previous => retainIfEqual(previous, updated));
+      setUser(
+        await request<Identity>("/staff/login", "POST", { email, password }),
+      );
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Action failed. Refresh to check the latest state.");
+      setError(error instanceof Error ? error.message : "Cannot sign in.");
+    } finally {
+      setPassword("");
+      setBusy(false);
+      authBusy.current = false;
+    }
+  }
+  async function logout() {
+    if (authBusy.current || control.actionPending) return;
+    authBusy.current = true;
+    const release = control.beginAction();
+    setBusy(true);
+    try {
+      await control.waitForRead().catch(() => {});
+      await request("/staff/logout", "POST");
+      setUser(null);
+      setQueue(null);
+      setQueues([]);
+      setQueueId("");
+      setError("");
+    } catch {
+      setError("Logout could not be confirmed. Please retry when connected.");
+    } finally {
+      release();
+      setBusy(false);
+      authBusy.current = false;
+    }
+  }
+  async function performAction(path: string) {
+    if (control.actionPending || authBusy.current) return;
+    const release = control.beginAction();
+    setBusy(true);
+    setError("");
+    try {
+      await control.waitForRead().catch(() => {});
+      await request(path, "POST");
+      setQueue(
+        await request<StaffQueue>(
+          `/queues/${encodeURIComponent(queueId)}/staff`,
+        ),
+      );
+    } catch (error) {
+      if (error instanceof StaffRequestError) {
+        setQueue(null);
+        if (error.status === 401) {
+          setUser(null);
+          setQueues([]);
+          setQueueId("");
+        }
+      }
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Action failed. Refresh to check the latest state.",
+      );
     } finally {
       release();
       setBusy(false);
     }
   }
-
-  async function callNext() {
-    await performAction(
-      `/queues/${encodeURIComponent(queueId)}/call-next`
-    );
-  }
-
-  async function markServed(ticketId: string) {
-    await performAction(
-      `/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}/serve`
-    );
-  }
-
   return (
     <main className="min-h-screen bg-slate-50 px-5 py-12">
       <div className="mx-auto max-w-4xl">
@@ -153,70 +283,99 @@ export default function StaffPage() {
         >
           ← Customer View
         </Link>
-
         <header className="my-8">
-          <h1 className="text-4xl font-bold text-slate-900">
-            QueueLess Staff
-          </h1>
-
+          <h1 className="text-4xl font-bold text-slate-900">QueueLess Staff</h1>
           <p className="mt-2 text-slate-600">
             Manage queues and call the next customer.
           </p>
         </header>
-
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">
-            Staff Access
-          </h2>
-
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            <label className="block text-sm font-medium text-slate-700">
-              Queue
-              <select
+          {restoring ? (
+            <p>Checking your session…</p>
+          ) : !user ? (
+            <form onSubmit={login} className="space-y-4">
+              <h2 className="text-lg font-semibold text-slate-900">
+                Staff sign in
+              </h2>
+              <label className="block text-sm text-slate-700">
+                Email
+                <input
+                  type="email"
+                  autoComplete="username"
+                  required
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  disabled={busy}
+                  className="mt-2 block w-full rounded-lg border border-slate-300 p-3"
+                />
+              </label>
+              <label className="block text-sm text-slate-700">
+                Password
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  disabled={busy}
+                  className="mt-2 block w-full rounded-lg border border-slate-300 p-3"
+                />
+              </label>
+              <button
                 disabled={busy}
-                value={queueId}
-                onChange={(event) => {
-                  refreshControl.invalidate();
-                  setQueueId(event.target.value);
-                  setQueue(null);
-                }}
-                className="mt-2 w-full rounded-lg border border-slate-300 p-3"
+                className="rounded-lg bg-slate-900 px-5 py-3 text-white disabled:opacity-50"
               >
-                {queues.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="block text-sm font-medium text-slate-700">
-              Staff API Key
-              <input
-                type="password"
+                {busy ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <p className="text-slate-700">
+                  {user.name} · {user.role}
+                </p>
+                <button
+                  disabled={busy}
+                  onClick={() => void logout()}
+                  className="text-blue-600 disabled:opacity-50"
+                >
+                  Log out
+                </button>
+              </div>
+              <label className="block text-sm font-medium text-slate-700">
+                Queue
+                <select
+                  value={queueId}
+                  disabled={busy || !queues.length}
+                  onChange={(event) => {
+                    control.invalidate();
+                    setQueue(null);
+                    setQueueId(event.target.value);
+                  }}
+                  className="mt-2 block w-full rounded-lg border border-slate-300 p-3"
+                >
+                  {queues.map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {q.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!queues.length && (
+                <p className="text-sm text-slate-600">
+                  No queues are assigned to your account. Contact an
+                  administrator.
+                </p>
+              )}
+              <button
                 disabled={busy}
-                value={staffKey}
-                onChange={(event) => {
-                  refreshControl.invalidate();
-                  setAuthenticated(false);
-                  setStaffKey(event.target.value);
-                  setQueue(null);
-                }}
-                placeholder="Enter your staff key"
-                autoComplete="off"
-                className="mt-2 w-full rounded-lg border border-slate-300 p-3"
-              />
-            </label>
-          </div>
-
-          <button
-            onClick={() => void loadStaffQueue()}
-            disabled={busy || !queueId}
-            className="mt-5 rounded-lg bg-slate-900 px-5 py-3 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-          >
-            {busy ? "Working..." : "Load / Refresh Queue"}
-          </button>
-
+                onClick={() => void refresh()}
+                className="rounded-lg bg-slate-900 px-5 py-3 text-white disabled:opacity-50"
+              >
+                Refresh Queue
+              </button>
+            </div>
+          )}
           {error && (
             <p
               role="alert"
@@ -226,7 +385,6 @@ export default function StaffPage() {
             </p>
           )}
         </section>
-
         {queue && (
           <div className="mt-6 grid gap-6 md:grid-cols-2">
             <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -246,8 +404,8 @@ export default function StaffPage() {
 
                   <button
                     onClick={() =>
-                      void markServed(
-                        queue.calledTicket!.ticketId
+                      void performAction(
+                        `/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(queue.calledTicket!.ticketId)}/serve`,
                       )
                     }
                     disabled={busy}
@@ -274,9 +432,7 @@ export default function StaffPage() {
 
               <div className="my-5 max-h-80 space-y-2 overflow-auto">
                 {queue.waitingTickets.length === 0 ? (
-                  <p className="text-sm text-slate-500">
-                    No waiting tickets.
-                  </p>
+                  <p className="text-sm text-slate-500">No waiting tickets.</p>
                 ) : (
                   queue.waitingTickets.map((ticket, index) => (
                     <div
@@ -295,11 +451,13 @@ export default function StaffPage() {
               </div>
 
               <button
-                onClick={() => void callNext()}
+                onClick={() =>
+                  void performAction(
+                    `/queues/${encodeURIComponent(queueId)}/call-next`,
+                  )
+                }
                 disabled={
-                  busy ||
-                  !!queue.calledTicket ||
-                  queue.waitingCount === 0
+                  busy || !!queue.calledTicket || queue.waitingCount === 0
                 }
                 className="w-full rounded-xl bg-blue-600 px-4 py-3 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
@@ -315,11 +473,9 @@ export default function StaffPage() {
           </div>
         )}
 
-        <p className="mt-8 text-xs text-slate-500">
-          Development-only staff dashboard.
-          Secure staff accounts and role-based permissions
-          will be implemented later.
-        </p>
+        {user?.role === "ADMIN" && (
+          <StaffAccounts request={request} queues={queues} />
+        )}
       </div>
     </main>
   );
