@@ -1,0 +1,12 @@
+Official Geist fonts, bundled unchanged for offline builds.
+Source: https://github.com/vercel/geist-font
+Revision: ef2597cfc42f4797676df105517ccc0a1cfa6569
+
+Geist-Variable.woff2  sha256:2ffebe993e969069a9789d15164b7715d42491b5835516c5e3b935d5f81b05f1
+  upstream: fonts/Geist/webfonts/Geist[wght].woff2
+GeistMono-Variable.woff2  sha256:afaacc4c5fbba89d2ebf7a02dc4070208540874592a5504d57175782fe893101
+  upstream: fonts/GeistMono/webfonts/GeistMono[wght].woff2
+OFL.txt  sha256:021caa749f89fecd7c2e40a50499de29e84d2bc19251659b47d499c2fbfffc17
+  upstream: OFL.txt
+LICENSE.txt  sha256:930853ee1daa68554d9e35c8a9175affb74f699fad9a5da6ee5ebe76379d9137
+  upstream: LICENSE.txt

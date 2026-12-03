@@ -1,0 +1,122 @@
+name: QueueLess CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  backend:
+    name: Backend, migrations, security and concurrency
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/api
+    env:
+      NODE_ENV: test
+      PORT: '4000'
+      FRONTEND_ORIGIN: http://localhost:3000
+      # Public, disposable test values. Never reference repository/production secrets.
+      DATABASE_URL: postgresql://queueless_ci:ci_only_password@127.0.0.1:5432/queueless_ci?schema=public
+      STAFF_API_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: queueless_ci
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: queueless_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U queueless_ci -d queueless_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up repository Node version and npm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+      - name: Install locked API dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Write disposable test environment
+        run: |
+          test ! -e .env
+          umask 077
+          printf 'DATABASE_URL=%s\nSTAFF_API_KEY=%s\n' "$DATABASE_URL" "$STAFF_API_KEY" > .env
+      - name: Validate Prisma and generate its client
+        run: |
+          npx prisma validate
+          npx prisma generate
+      - name: Apply migrations to empty PostgreSQL and check drift
+        run: |
+          npx prisma migrate deploy
+          npx prisma migrate status
+          npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - name: Lint committed API source
+        # The local test/ directory is untracked and absent from a clean checkout.
+        run: npx oxlint --type-aware src/
+      - name: Check API TypeScript
+        run: npx tsc --noEmit
+      - name: Run committed API unit tests
+        run: npm test -- --config ../../.github/ci/vitest.config.mjs
+      - name: Build API
+        run: npm run build
+      - name: Run HTTP smoke, guest security and concurrency workflows
+        # Starts its own API, waits for readiness, and always stops that child.
+        run: node ../../.github/ci/run-api-tests.mjs
+
+  frontend:
+    name: Frontend and polling
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/web
+    env:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up repository Node version and npm cache
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install locked frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Lint frontend
+        run: npm run lint
+      - name: Generate Next.js types for a clean checkout
+        run: npx next typegen
+      - name: Check frontend TypeScript
+        run: npx tsc --noEmit
+      - name: Test five-second polling coordination
+        run: node --experimental-strip-types --test scripts/test-polling.mjs
+      - name: Build frontend
+        run: npm run build
