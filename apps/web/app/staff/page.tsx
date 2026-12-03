@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { QueueRefresh, startQueuePolling, retainIfEqual } from "../../lib/queue-refresh";
 
-const API_URL = "http://localhost:4000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
 type QueueSummary = {
   id: string;

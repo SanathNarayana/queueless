@@ -35,15 +35,29 @@ model Queue {
   updatedAt        DateTime    @updatedAt
 }
 
+// Legacy tickets retain a null owner and are staff-only. Never backfill from a ticket ID.
+model GuestSession {
+  id        String   @id @default(uuid()) @db.Uuid
+  tokenHash String   @unique @db.Char(64)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  tickets   Ticket[]
+
+  @@index([expiresAt])
+}
+
 model Ticket {
   id        String       @id @default(uuid()) @db.Uuid
   queueId   String       @db.Uuid
   queue     Queue        @relation(fields: [queueId], references: [id])
+  guestSessionId String? @db.Uuid
+  guestSession GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: SetNull)
   number    Int?
   status    TicketStatus @default(WAITING)
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
+  @@index([guestSessionId])
   @@unique([queueId, number])
   @@index([queueId, status, createdAt])
 }

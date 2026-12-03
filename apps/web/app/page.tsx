@@ -10,7 +10,7 @@ import QueueCard, {
   type TicketDetails,
 } from "../components/QueueCard";
 
-const API_URL = "http://localhost:4000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const STORAGE_KEY = "queueless:saved-tickets:v1";
 
 type SavedTickets = Record<string, string>;
@@ -38,6 +38,7 @@ function getErrorMessage(data: ApiMessage): string {
 }
 
 export default function Home() {
+  const [unavailableTickets] = useState(() => new Set<string>());
   const [refreshControl] = useState(() => new QueueRefresh());
   const [queues, setQueues] = useState<Queue[]>([]);
   const [savedTickets, setSavedTickets] =
@@ -60,13 +61,19 @@ export default function Home() {
       try {
         await refreshControl.refresh(async (signal) => {
           try {
-            const response = await fetch(`${API_URL}/queues`, { cache: "no-store", signal });
+            const response = await fetch(`${API_URL}/queues`, { cache: "no-store", credentials: "include", signal });
             if (!response.ok) throw new Error("Unable to load queues");
             const data: Queue[] = await response.json();
             let failed = false;
+            const unavailable = (queueId: string, ticketId: string): [string, TicketDetails] => [queueId, { ticketId, queueId, ticketNumber: null, status: "unavailable", position: null, peopleAhead: null }];
             const results = await Promise.all(Object.entries(tickets).map(async ([queueId, ticketId]) => {
+              if (unavailableTickets.has(ticketId)) return unavailable(queueId, ticketId);
               try {
-                const response = await fetch(`${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`, { cache: "no-store", signal });
+                const response = await fetch(`${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`, { cache: "no-store", credentials: "include", signal });
+                if ([400, 401, 403, 404].includes(response.status)) {
+                  if (!signal.aborted) unavailableTickets.add(ticketId);
+                  return unavailable(queueId, ticketId);
+                }
                 if (!response.ok) throw new Error("Unable to load ticket");
                 return [queueId, await response.json()] as [string, TicketDetails];
               } catch {
@@ -89,7 +96,7 @@ export default function Home() {
       } finally {
         if (foreground) setLoading(false);
       }
-    }, [refreshControl]
+    }, [refreshControl, unavailableTickets]
   );
 
   useEffect(() => {
@@ -175,7 +182,7 @@ export default function Home() {
       await refreshControl.waitForRead();
       const response = await fetch(
         `${API_URL}/queues/${queueId}/join`,
-        { method: "POST", signal: AbortSignal.timeout(10000) }
+        { method: "POST", credentials: "include", headers: { "x-queueless-csrf": "1" }, signal: AbortSignal.timeout(10000) }
       );
 
       const data = await response.json();
@@ -238,11 +245,18 @@ export default function Home() {
       await refreshControl.waitForRead();
       const response = await fetch(
         `${API_URL}/queues/${queueId}/tickets/${ticketId}/cancel`,
-        { method: "POST", signal: AbortSignal.timeout(10000) }
+        { method: "POST", credentials: "include", headers: { "x-queueless-csrf": "1" }, signal: AbortSignal.timeout(10000) }
       );
 
       const data = await response.json();
 
+      if ([400, 401, 403, 404].includes(response.status)) {
+        unavailableTickets.add(ticketId);
+        setTicketDetails(previous => ({ ...previous, [queueId]: {
+          ticketId, queueId, ticketNumber: null, status: "unavailable", position: null, peopleAhead: null,
+        } }));
+        throw new Error("This browser session can no longer manage that ticket. Staff can assist with existing tickets.");
+      }
       if (!response.ok) {
         throw new Error(getErrorMessage(data));
       }
@@ -365,8 +379,7 @@ export default function Home() {
         <p className="mt-8 text-xs text-slate-500">
           Queues and ticket status update every five seconds while this tab is visible.
           Ticket references are saved on this device.
-          Authentication and secure ticket ownership
-          are not yet implemented.
+          Tickets belong to this browser’s guest session. Clearing cookies or session expiry ends customer access; staff can assist with older tickets.
         </p>
       </div>
     </main>

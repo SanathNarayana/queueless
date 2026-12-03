@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -86,12 +87,14 @@ export class QueuesService {
   }
 
   // Retrieve a ticket and calculate its position.
-  async getTicket(queueSlug: string, ticketId: string) {
+  async getTicket(queueSlug: string, ticketId: string, guestSessionId: string) {
     return this.prisma.$transaction(
       async (tx) => {
         const ticket = await tx.ticket.findFirst({
           where: {
             id: ticketId,
+            guestSessionId,
+            guestSession: { is: { expiresAt: { gt: new Date() } } },
             queue: {
               is: { slug: queueSlug },
             },
@@ -145,7 +148,7 @@ export class QueuesService {
   }
 
   // Join a queue and assign a permanent ticket number.
-  async joinQueue(queueSlug: string) {
+  async joinQueue(queueSlug: string, guestSessionId: string) {
     const ticket = await this.prisma.$transaction(
       async (tx) => {
         const queue = await tx.queue.findUnique({
@@ -175,9 +178,16 @@ export class QueuesService {
           },
         });
 
+        const activeOwner = await tx.guestSession.findFirst({
+          where: { id: guestSessionId, expiresAt: { gt: new Date() } },
+          select: { id: true },
+        });
+        if (!activeOwner) throw new UnauthorizedException('Guest session missing or expired');
+
         return tx.ticket.create({
           data: {
             queueId: queue.id,
+            guestSessionId,
             number: updatedQueue.nextTicketNumber - 1,
           },
         });
@@ -185,7 +195,7 @@ export class QueuesService {
     );
 
     const [details, waitingCount] = await Promise.all([
-      this.getTicket(queueSlug, ticket.id),
+      this.getTicket(queueSlug, ticket.id, guestSessionId),
       this.prisma.ticket.count({
         where: {
           queueId: ticket.queueId,
@@ -202,7 +212,7 @@ export class QueuesService {
   }
 
   // Cancel a waiting ticket.
-  async cancelTicket(queueSlug: string, ticketId: string) {
+  async cancelTicket(queueSlug: string, ticketId: string, guestSessionId: string) {
     const queue = await this.prisma.queue.findUnique({
       where: { slug: queueSlug },
     });
@@ -211,9 +221,18 @@ export class QueuesService {
       throw new NotFoundException('Queue not found');
     }
 
+    const owned = await this.prisma.ticket.findFirst({
+      where: { id: ticketId, queueId: queue.id, guestSessionId,
+        guestSession: { is: { expiresAt: { gt: new Date() } } } },
+      select: { id: true },
+    });
+    if (!owned) throw new NotFoundException('Ticket not found');
+
     const result = await this.prisma.ticket.updateMany({
       where: {
         id: ticketId,
+        guestSessionId,
+        guestSession: { is: { expiresAt: { gt: new Date() } } },
         queueId: queue.id,
         status: 'WAITING',
       },

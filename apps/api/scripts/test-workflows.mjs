@@ -19,6 +19,8 @@ assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(target.hostname), 'Tests 
 const { PrismaClient } = await import(resolve(apiRoot, 'dist/generated/prisma/client.js'));
 const { PrismaPg } = require('@prisma/adapter-pg');
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: env.DATABASE_URL }) });
+let guestCookie = '';
+const sessionIds = new Set();
 const staffHeaders = { 'x-staff-key': env.STAFF_API_KEY };
 const token = randomUUID();
 const queueIds = [];
@@ -27,7 +29,19 @@ let originalFingerprint;
 function check(actual, expected, label) { assert.deepEqual(actual, expected, label); assertions++; }
 function ok(value, label) { assert.ok(value, label); assertions++; }
 async function request(path, { method = 'GET', staff = false, headers, status = 200 } = {}) {
-  const response = await fetch(base + path, { method, headers: headers ?? (staff ? staffHeaders : {}) });
+  const response = await fetch(base + path, { method, headers: {
+    Origin: 'http://localhost:3000', 'x-queueless-csrf': '1',
+    ...(guestCookie ? { Cookie: guestCookie } : {}),
+    ...(headers ?? (staff ? staffHeaders : {})),
+  } });
+  const issued = response.headers.getSetCookie().find(value => value.startsWith('queueless_guest='));
+  if (issued) {
+    guestCookie = issued.split(';')[0];
+    const { createHash } = await import('node:crypto');
+    const tokenHash = createHash('sha256').update(guestCookie.split('=')[1]).digest('hex');
+    const session = await db.guestSession.findUnique({ where: { tokenHash }, select: { id: true } });
+    if (session) sessionIds.add(session.id);
+  }
   check(response.status, status, `${method} ${path}`);
   return response.status === 204 ? null : response.json();
 }
@@ -105,11 +119,11 @@ try {
   await request(q.path + '/tickets/not-a-uuid/cancel', { method: 'POST', status: 400 });
   await request(q.path + '/tickets/not-a-uuid/serve', { method: 'POST', staff: true, status: 400 });
   await request(other.path + '/tickets/' + fourth.ticketId, { status: 404 });
-  await cancel(other, fourth, 409);
+  await cancel(other, fourth, 404);
   await serve(other, fourth, 409);
   const unknown = { ticketId: randomUUID() };
   await request(q.path + '/tickets/' + unknown.ticketId, { status: 404 });
-  await cancel(q, unknown, 409);
+  await cancel(q, unknown, 404);
   await serve(q, unknown, 409);
   await request('/queues/step19-missing-' + token + '/staff', { staff: true, status: 404 });
   await request('/queues/step19-missing-' + token + '/join', { method: 'POST', status: 404 });
@@ -142,7 +156,7 @@ try {
   const raceFirst = await join(race); await join(race);
   const raceResults = await Promise.all([
     fetch(base + race.path + '/call-next', { method: 'POST', headers: staffHeaders }),
-    fetch(base + race.path + '/tickets/' + raceFirst.ticketId + '/cancel', { method: 'POST' }),
+    fetch(base + race.path + '/tickets/' + raceFirst.ticketId + '/cancel', { method: 'POST', headers: { Cookie: guestCookie, Origin: 'http://localhost:3000', 'x-queueless-csrf': '1' } }),
   ]);
   ok(raceResults.every(r => [201, 409].includes(r.status)), 'Call/cancel race has controlled results');
   if (raceResults[0].status === 409) await call(race);
@@ -189,6 +203,7 @@ try {
     await db.$transaction(async tx => {
       await tx.ticket.deleteMany({ where: { queueId: { in: queueIds } } });
       await tx.queue.deleteMany({ where: { id: { in: queueIds }, slug: { startsWith: `step19-${token}-` } } });
+      await tx.guestSession.deleteMany({ where: { id: { in: [...sessionIds] } } });
     });
     check(await db.queue.count({ where: { slug: { startsWith: `step19-${token}-` } } }), 0, 'Test queues removed');
     if (originalFingerprint) check(await fingerprint(), originalFingerprint, 'Pre-existing queue and ticket records unchanged');

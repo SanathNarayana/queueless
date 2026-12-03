@@ -78,3 +78,47 @@ Contribution guidelines will be published as the project develops.
 ## License
 
 License to be determined before public release.
+
+
+## Guest ticket ownership (Step 21)
+
+Customers receive a random 256-bit guest credential on joining. Only its SHA-256
+hash is stored in `GuestSession`; the token remains in an HTTP-only, host-only,
+SameSite=Lax cookie. Sessions expire after 30 days without sliding renewal.
+`Ticket.guestSessionId` links each new ticket to its owner. Expired, missing,
+forged, and other guests' credentials cannot retrieve or cancel the ticket.
+Local storage retains ticket references only, never session credentials.
+
+Legacy tickets keep a null owner and remain accessible only through the protected
+staff operations. There is deliberately no claim/adoption/recovery endpoint.
+Clearing cookies or expiry ends customer access to existing tickets; staff can
+still process them. Removing a saved reference does not cancel its ticket.
+
+Local development uses the exact frontend origin `http://localhost:3000` and API
+`http://localhost:4000`, with credentialed CORS. Customer POST requests require
+that exact Origin and `x-queueless-csrf: 1`; missing/untrusted origins are rejected.
+Staff operations retain their independent `x-staff-key` authentication.
+
+Production requires `NODE_ENV=production` and an explicit HTTPS `FRONTEND_ORIGIN`
+in the API environment. The API then issues `__Host-queueless_guest` with Secure,
+HttpOnly, Path=/, and no Domain attribute. Serve both apps over HTTPS on the same
+site (for example app.example.com and api.example.com); unrelated sites are not
+supported by SameSite=Lax. Set `NEXT_PUBLIC_API_URL` to the HTTPS API origin when
+building the frontend. No private API keys belong in `NEXT_PUBLIC_` variables.
+
+Apply the additive migration using `npx prisma migrate deploy` from `apps/api`,
+then regenerate the client with `npx prisma generate`. No reset/backfill is needed.
+Expired rows are rejected by date; automated session-row purging is not implemented.
+If expired sessions are later purged, the foreign key preserves tickets with null
+owners. Account recovery and abuse rate limiting are separate future work.
+
+With the local API running and built (`npm run build` in `apps/api`), run:
+
+```sh
+# From apps/api: isolated fixtures are removed and existing data is fingerprinted.
+node scripts/test-workflows.mjs
+node scripts/test-guest-sessions.mjs
+
+# From apps/web:
+node --experimental-strip-types --test scripts/test-polling.mjs
+```

@@ -79,7 +79,7 @@ export default function QueueCard({
               Your ticket
             </p>
 
-            {ticket ? (
+            {ticket && ticket.status !== "unavailable" ? (
               <>
                 <div className="mt-3 flex items-center justify-between gap-3">
                   <p className="text-3xl font-bold text-blue-700">
@@ -114,15 +114,16 @@ export default function QueueCard({
                     </div>
 
                     <p className="mt-3 text-xs text-blue-700">
-                      Use Refresh to update your position.
+                      Your position updates automatically every five seconds.
                     </p>
                   </>
                 )}
               </>
             ) : (
               <p className="mt-3 text-sm text-blue-700">
-                Ticket saved, but its current status
-                could not be retrieved.
+                {ticket?.status === "unavailable"
+                  ? "This ticket is not accessible to this browser session. Its session may have expired, or it may be a legacy ticket. Staff can assist. Removing this saved reference does not cancel the ticket."
+                  : "Ticket saved, but its current status could not be retrieved."}
               </p>
             )}
 
@@ -144,7 +145,7 @@ export default function QueueCard({
             </button>
           )}
 
-          {(ticket?.status === "cancelled" ||
+          {(ticket?.status === "unavailable" || ticket?.status === "cancelled" ||
             ticket?.status === "served") && (
             <button
               type="button"
