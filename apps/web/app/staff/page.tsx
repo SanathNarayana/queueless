@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 
 const API_URL = "http://localhost:4000";
 
@@ -155,12 +156,12 @@ export default function StaffPage() {
   return (
     <main className="min-h-screen bg-slate-50 px-5 py-12">
       <div className="mx-auto max-w-4xl">
-        <a
+        <Link
           href="/"
           className="text-sm font-medium text-blue-600 hover:underline"
         >
           ← Customer View
-        </a>
+        </Link>
 
         <header className="my-8">
           <h1 className="text-4xl font-bold text-slate-900">
@@ -181,6 +182,7 @@ export default function StaffPage() {
             <label className="block text-sm font-medium text-slate-700">
               Queue
               <select
+                disabled={busy}
                 value={queueId}
                 onChange={(event) => {
                   setQueueId(event.target.value);
@@ -200,6 +202,7 @@ export default function StaffPage() {
               Staff API Key
               <input
                 type="password"
+                disabled={busy}
                 value={staffKey}
                 onChange={(event) => {
                   setStaffKey(event.target.value);

@@ -120,35 +120,39 @@ export default function Home() {
   );
 
   useEffect(() => {
-    let storedTickets: SavedTickets = {};
+    async function restoreTickets() {
+      let storedTickets: SavedTickets = {};
 
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
+      try {
+        const stored = localStorage.getItem(STORAGE_KEY);
 
-      if (stored) {
-        const parsed: unknown = JSON.parse(stored);
+        if (stored) {
+          const parsed: unknown = JSON.parse(stored);
 
-        if (
-          parsed &&
-          typeof parsed === "object" &&
-          !Array.isArray(parsed)
-        ) {
-          storedTickets = Object.fromEntries(
-            Object.entries(parsed).filter(
-              ([key, value]) =>
-                typeof key === "string" &&
-                typeof value === "string"
-            )
-          ) as SavedTickets;
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed)
+          ) {
+            storedTickets = Object.fromEntries(
+              Object.entries(parsed).filter(
+                ([key, value]) =>
+                  typeof key === "string" &&
+                  typeof value === "string"
+              )
+            ) as SavedTickets;
+          }
         }
+      } catch {
+        console.warn("Could not load saved tickets");
       }
-    } catch {
-      console.warn("Could not load saved tickets");
+
+      await refreshData(storedTickets);
+      setSavedTickets(storedTickets);
+      setTicketsLoaded(true);
     }
 
-    setSavedTickets(storedTickets);
-    setTicketsLoaded(true);
-    void refreshData(storedTickets);
+    void restoreTickets();
   }, [refreshData]);
 
   function saveTickets(tickets: SavedTickets) {
