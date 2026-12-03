@@ -122,3 +122,38 @@ node scripts/test-guest-sessions.mjs
 # From apps/web:
 node --experimental-strip-types --test scripts/test-polling.mjs
 ```
+
+
+## Continuous integration (Step 22)
+
+`.github/workflows/ci.yml` validates pushes to `main` and all pull requests, and supports a
+manual run after the workflow is published. It uses read-only repository access,
+SHA-pinned official actions, Node from `.node-version`, separate npm caches keyed
+by the two lockfiles, and `npm ci` in each application. It does not deploy.
+
+The backend job starts a fresh PostgreSQL 18 service with a disposable
+`queueless_ci` database and public CI-only credentials. It writes its own ignored
+`.env` only in that fresh runner checkout; it does not use a local database or
+GitHub production secrets. It validates/generates Prisma, applies all migrations,
+checks migration status and schema drift, lints/types/builds the API, runs tracked
+unit tests, and starts an isolated API for the root smoke test and existing guest
+security and concurrency/workflow suites. The API child is stopped even on failure.
+
+Local Vitest configuration files and `apps/api/test/` are currently untracked.
+CI deliberately does not rely on or publish those files: its own Vitest config
+runs committed source tests, and the HTTP runner checks the same root behavior
+before the extensive real-API security/workflow tests. API lint targets tracked
+`src/` instead of the absent local `test/` directory.
+
+The frontend job independently lints the app, generates Next.js route/environment
+types before TypeScript checking, runs the six polling tests, and builds Next.js.
+Both jobs are bounded by timeouts; superseded runs on the same branch/PR cancel.
+The workflow is not an HTTPS deployment test or browser automation suite.
+Geist Sans and Geist Mono are bundled under `apps/web/app/fonts/` and loaded
+with `next/font/local`. Cold builds do not download fonts. Upstream revision,
+checksums, and redistribution licenses are retained beside the font files.
+The existing CSS variables and UI styling are unchanged.
+
+The CI API helper refuses non-test database settings, a non-test environment
+file, or a pre-existing API listener. Do not run it in the normal local checkout:
+it is intended only for an isolated CI/container checkout and disposable database.
