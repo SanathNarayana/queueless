@@ -1,10 +1,20 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
 
-import { QueueRefresh, startQueuePolling, retainIfEqual } from "../lib/queue-refresh";
+import {
+  QueueRefresh,
+  startQueuePolling,
+  retainIfEqual,
+} from "../lib/queue-refresh";
 
+import {
+  AppShell,
+  Notice,
+  PageHeading,
+  PollingNote,
+} from "../components/AppShell";
+import TicketCard from "../components/TicketCard";
 import QueueCard, {
   type Queue,
   type TicketDetails,
@@ -41,17 +51,17 @@ export default function Home() {
   const [unavailableTickets] = useState(() => new Set<string>());
   const [refreshControl] = useState(() => new QueueRefresh());
   const [queues, setQueues] = useState<Queue[]>([]);
-  const [savedTickets, setSavedTickets] =
-    useState<SavedTickets>({});
-  const [ticketDetails, setTicketDetails] =
-    useState<Record<string, TicketDetails>>({});
+  const [savedTickets, setSavedTickets] = useState<SavedTickets>({});
+  const [ticketDetails, setTicketDetails] = useState<
+    Record<string, TicketDetails>
+  >({});
 
   const [loading, setLoading] = useState(true);
+  const [hasLoadedQueues, setHasLoadedQueues] = useState(false);
+  const [recentTicketId, setRecentTicketId] = useState<string | null>(null);
   const [ticketsLoaded, setTicketsLoaded] = useState(false);
-  const [busyQueueId, setBusyQueueId] =
-    useState<string | null>(null);
-  const [busyAction, setBusyAction] =
-    useState<"join" | "cancel" | null>(null);
+  const [busyQueueId, setBusyQueueId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<"join" | "cancel" | null>(null);
 
   const [error, setError] = useState("");
 
@@ -61,45 +71,86 @@ export default function Home() {
       try {
         await refreshControl.refresh(async (signal) => {
           try {
-            const response = await fetch(`${API_URL}/queues`, { cache: "no-store", credentials: "include", signal });
+            const response = await fetch(`${API_URL}/queues`, {
+              cache: "no-store",
+              credentials: "include",
+              signal,
+            });
             if (!response.ok) throw new Error("Unable to load queues");
             const data: Queue[] = await response.json();
             let failed = false;
-            const unavailable = (queueId: string, ticketId: string): [string, TicketDetails] => [queueId, { ticketId, queueId, ticketNumber: null, status: "unavailable", position: null, peopleAhead: null }];
-            const results = await Promise.all(Object.entries(tickets).map(async ([queueId, ticketId]) => {
-              if (unavailableTickets.has(ticketId)) return unavailable(queueId, ticketId);
-              try {
-                const response = await fetch(`${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`, { cache: "no-store", credentials: "include", signal });
-                if ([400, 401, 403, 404].includes(response.status)) {
-                  if (!signal.aborted) unavailableTickets.add(ticketId);
+            const unavailable = (
+              queueId: string,
+              ticketId: string,
+            ): [string, TicketDetails] => [
+              queueId,
+              {
+                ticketId,
+                queueId,
+                ticketNumber: null,
+                status: "unavailable",
+                position: null,
+                peopleAhead: null,
+              },
+            ];
+            const results = await Promise.all(
+              Object.entries(tickets).map(async ([queueId, ticketId]) => {
+                if (unavailableTickets.has(ticketId))
                   return unavailable(queueId, ticketId);
+                try {
+                  const response = await fetch(
+                    `${API_URL}/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(ticketId)}`,
+                    { cache: "no-store", credentials: "include", signal },
+                  );
+                  if ([400, 401, 403, 404].includes(response.status)) {
+                    if (!signal.aborted) unavailableTickets.add(ticketId);
+                    return unavailable(queueId, ticketId);
+                  }
+                  if (!response.ok) throw new Error("Unable to load ticket");
+                  return [queueId, await response.json()] as [
+                    string,
+                    TicketDetails,
+                  ];
+                } catch {
+                  failed = true;
+                  return null;
                 }
-                if (!response.ok) throw new Error("Unable to load ticket");
-                return [queueId, await response.json()] as [string, TicketDetails];
-              } catch {
-                failed = true;
-                return null;
-              }
-            }));
+              }),
+            );
             if (signal.aborted) return;
-            setQueues(previous => retainIfEqual(previous, data));
-            setTicketDetails(previous => {
-              const next = Object.fromEntries(Object.keys(tickets).filter(id => previous[id]).map(id => [id, previous[id]]));
-              for (const result of results) if (result) next[result[0]] = result[1];
+            setQueues((previous) => retainIfEqual(previous, data));
+            setHasLoadedQueues(true);
+            setTicketDetails((previous) => {
+              const next = Object.fromEntries(
+                Object.keys(tickets)
+                  .filter((id) => previous[id])
+                  .map((id) => [id, previous[id]]),
+              );
+              for (const result of results)
+                if (result) next[result[0]] = result[1];
               return retainIfEqual(previous, next);
             });
-            setError(failed ? "Some ticket updates failed. Showing the last available status; retrying automatically." : "");
+            setError(
+              failed
+                ? "Some ticket updates failed. Showing the last available status; retrying automatically."
+                : "",
+            );
           } catch {
-            if (!signal.aborted || signal.reason?.name === "TimeoutError") setError("Connection lost. Showing the last available data; retrying automatically.");
+            if (!signal.aborted || signal.reason?.name === "TimeoutError")
+              setError(
+                "Connection lost. Showing the last available data; retrying automatically.",
+              );
           }
         });
       } finally {
         if (foreground) setLoading(false);
       }
-    }, [refreshControl, unavailableTickets]
+    },
+    [refreshControl, unavailableTickets],
   );
 
   useEffect(() => {
+    let active = true;
     async function restoreTickets() {
       let storedTickets: SavedTickets = {};
 
@@ -109,17 +160,12 @@ export default function Home() {
         if (stored) {
           const parsed: unknown = JSON.parse(stored);
 
-          if (
-            parsed &&
-            typeof parsed === "object" &&
-            !Array.isArray(parsed)
-          ) {
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
             storedTickets = Object.fromEntries(
               Object.entries(parsed).filter(
                 ([key, value]) =>
-                  typeof key === "string" &&
-                  typeof value === "string"
-              )
+                  typeof key === "string" && typeof value === "string",
+              ),
             ) as SavedTickets;
           }
         }
@@ -127,17 +173,30 @@ export default function Home() {
         console.warn("Could not load saved tickets");
       }
 
+      // Strict Mode may leave a cancelled initial read settling. Wait before retrying.
+      await refreshControl.waitForRead().catch(() => {});
+      if (!active) return;
       await refreshData(storedTickets, true);
+      if (!active) return;
       setSavedTickets(storedTickets);
       setTicketsLoaded(true);
     }
 
     void restoreTickets();
-  }, [refreshData]);
+    return () => {
+      active = false;
+      refreshControl.invalidate();
+    };
+  }, [refreshData, refreshControl]);
 
   useEffect(() => {
     if (!ticketsLoaded) return;
-    return startQueuePolling(() => { void refreshData(savedTickets); }, () => refreshControl.invalidate());
+    return startQueuePolling(
+      () => {
+        void refreshData(savedTickets);
+      },
+      () => refreshControl.invalidate(),
+    );
   }, [ticketsLoaded, savedTickets, refreshData, refreshControl]);
 
   useEffect(() => () => refreshControl.invalidate(), [refreshControl]);
@@ -146,25 +205,17 @@ export default function Home() {
     setSavedTickets(tickets);
 
     try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify(tickets)
-      );
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(tickets));
     } catch {
       setError("Unable to save tickets on this device.");
     }
   }
 
-  function updateWaitingCount(
-    queueId: string,
-    waitingCount: number
-  ) {
+  function updateWaitingCount(queueId: string, waitingCount: number) {
     setQueues((previous) =>
       previous.map((queue) =>
-        queue.id === queueId
-          ? { ...queue, waitingCount }
-          : queue
-      )
+        queue.id === queueId ? { ...queue, waitingCount } : queue,
+      ),
     );
   }
 
@@ -180,10 +231,12 @@ export default function Home() {
 
     try {
       await refreshControl.waitForRead();
-      const response = await fetch(
-        `${API_URL}/queues/${queueId}/join`,
-        { method: "POST", credentials: "include", headers: { "x-queueless-csrf": "1" }, signal: AbortSignal.timeout(10000) }
-      );
+      const response = await fetch(`${API_URL}/queues/${queueId}/join`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "x-queueless-csrf": "1" },
+        signal: AbortSignal.timeout(10000),
+      });
 
       const data = await response.json();
 
@@ -197,6 +250,7 @@ export default function Home() {
         throw new Error("API did not return a ticket ID");
       }
 
+      setRecentTicketId(ticket.ticketId);
       saveTickets({
         ...savedTickets,
         [queueId]: ticket.ticketId,
@@ -216,11 +270,7 @@ export default function Home() {
 
       updateWaitingCount(queueId, ticket.waitingCount);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to join queue"
-      );
+      setError(err instanceof Error ? err.message : "Unable to join queue");
     } finally {
       release();
       setBusyQueueId(null);
@@ -228,10 +278,7 @@ export default function Home() {
     }
   }
 
-  async function cancelTicket(
-    queueId: string,
-    ticketId: string
-  ) {
+  async function cancelTicket(queueId: string, ticketId: string) {
     if (refreshControl.actionPending || busyQueueId) {
       return;
     }
@@ -245,17 +292,32 @@ export default function Home() {
       await refreshControl.waitForRead();
       const response = await fetch(
         `${API_URL}/queues/${queueId}/tickets/${ticketId}/cancel`,
-        { method: "POST", credentials: "include", headers: { "x-queueless-csrf": "1" }, signal: AbortSignal.timeout(10000) }
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "x-queueless-csrf": "1" },
+          signal: AbortSignal.timeout(10000),
+        },
       );
 
       const data = await response.json();
 
       if ([400, 401, 403, 404].includes(response.status)) {
         unavailableTickets.add(ticketId);
-        setTicketDetails(previous => ({ ...previous, [queueId]: {
-          ticketId, queueId, ticketNumber: null, status: "unavailable", position: null, peopleAhead: null,
-        } }));
-        throw new Error("This browser session can no longer manage that ticket. Staff can assist with existing tickets.");
+        setTicketDetails((previous) => ({
+          ...previous,
+          [queueId]: {
+            ticketId,
+            queueId,
+            ticketNumber: null,
+            status: "unavailable",
+            position: null,
+            peopleAhead: null,
+          },
+        }));
+        throw new Error(
+          "This browser can no longer manage that ticket. Browser access cannot be recovered.",
+        );
       }
       if (!response.ok) {
         throw new Error(getErrorMessage(data));
@@ -263,24 +325,22 @@ export default function Home() {
 
       const result = data as CancelResponse;
 
-      const updatedTickets = { ...savedTickets };
-      delete updatedTickets[queueId];
-
-      saveTickets(updatedTickets);
-
-      setTicketDetails((previous) => {
-        const next = { ...previous };
-        delete next[queueId];
-        return next;
-      });
+      // Preserve the confirmed cancellation receipt, including across reloads.
+      setTicketDetails((previous) => ({
+        ...previous,
+        [queueId]: {
+          ...previous[queueId],
+          ticketId,
+          queueId,
+          status: "cancelled",
+          position: null,
+          peopleAhead: null,
+        },
+      }));
 
       updateWaitingCount(queueId, result.waitingCount);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to cancel ticket"
-      );
+      setError(err instanceof Error ? err.message : "Unable to cancel ticket");
     } finally {
       release();
       setBusyQueueId(null);
@@ -289,7 +349,9 @@ export default function Home() {
   }
 
   function forgetTicket(queueId: string) {
+    if (busyQueueId) return;
     refreshControl.invalidate();
+    setError("");
     const updatedTickets = { ...savedTickets };
     delete updatedTickets[queueId];
 
@@ -302,86 +364,126 @@ export default function Home() {
     });
   }
 
+  const saved = Object.entries(savedTickets).sort(([a], [b]) => {
+    const priority = (id: string) =>
+      ({ called: 0, waiting: 1, unavailable: 2, served: 3, cancelled: 4 })[
+        ticketDetails[id]?.status
+      ] ?? 2;
+    return priority(a) - priority(b);
+  });
+  const available = queues
+    .filter((queue) => !savedTickets[queue.id])
+    .sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
+  const queueList = (
+    <div className="queue-grid">
+      {available.map((queue) => (
+        <QueueCard
+          key={queue.id}
+          queue={queue}
+          busy={busyQueueId !== null || loading}
+          joining={busyQueueId === queue.id && busyAction === "join"}
+          onJoin={joinQueue}
+        />
+      ))}
+    </div>
+  );
+
   return (
-    <main className="min-h-screen bg-slate-50 px-5 py-12">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-10">
-          <h1 className="text-4xl font-bold text-slate-900">
-            QueueLess
-          </h1>
-
-          <p className="mt-3 text-slate-600">
-            Join a queue without standing in line.
-          </p>
-        </header>
-
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <h2 className="text-xl font-semibold text-slate-800">
-            Available Queues
-          </h2>
-
+    <AppShell active="customer">
+      <PageHeading
+        eyebrow="Customer dashboard"
+        title={
+          saved.length
+            ? saved.length === 1
+              ? "Your ticket."
+              : "Your tickets."
+            : "Find your queue."
+        }
+        action={
           <button
             type="button"
-            disabled={loading || busyQueueId !== null}
+            className="button"
+            disabled={loading || !ticketsLoaded || busyQueueId !== null}
             onClick={() => void refreshData(savedTickets, true)}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
           >
-            {loading ? "Refreshing..." : "Refresh"}
+            {loading ? "Refreshing…" : "Refresh"}
           </button>
-        </div>
-
-        {error && (
-          <div
-            role="alert"
-            className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
-          >
-            {error}
-          </div>
-        )}
-
-        {(loading || !ticketsLoaded) &&
-          queues.length === 0 && (
-            <p className="text-slate-500">
-              Loading queues...
-            </p>
-          )}
-
-        {!loading &&
-          ticketsLoaded &&
-          queues.length === 0 && (
-            <p className="text-slate-500">
-              No queues available.
-            </p>
-          )}
-
-        {ticketsLoaded && queues.length > 0 && (
-          <div className="grid gap-6 md:grid-cols-2">
-            {queues.map((queue) => (
-              <QueueCard
-                key={queue.id}
-                queue={queue}
-                ticketId={savedTickets[queue.id]}
-                ticket={ticketDetails[queue.id]}
-                busy={busyQueueId !== null || loading}
-                busyAction={
-                  busyQueueId === queue.id
-                    ? busyAction
-                    : null
-                }
-                onJoin={joinQueue}
-                onCancel={cancelTicket}
-                onForget={forgetTicket}
-              />
-            ))}
-          </div>
-        )}
-
-        <p className="mt-8 text-xs text-slate-500">
-          Queues and ticket status update every five seconds while this tab is visible.
-          Ticket references are saved on this device.
-          Tickets belong to this browser’s guest session. Clearing cookies or session expiry ends customer access; staff can assist with older tickets.
+        }
+      >
+        {!saved.length && "Join here. Keep your place from this browser."}
+      </PageHeading>
+      {error && <Notice>{error}</Notice>}
+      {(!ticketsLoaded || (!hasLoadedQueues && loading)) && (
+        <p className="loading-state" role="status">
+          Loading queues and saved tickets…
         </p>
-      </div>
-    </main>
+      )}
+      {ticketsLoaded && saved.length > 0 && (
+        <div className="ticket-stack">
+          {saved.map(([queueId, ticketId]) => (
+            <TicketCard
+              key={ticketId}
+              queueId={queueId}
+              queueName={
+                queues.find((queue) => queue.id === queueId)?.name ??
+                "Saved queue"
+              }
+              ticketId={ticketId}
+              focusAfterJoin={recentTicketId === ticketId}
+              ticket={ticketDetails[queueId]}
+              busy={busyQueueId !== null}
+              cancelling={busyQueueId === queueId && busyAction === "cancel"}
+              onCancel={cancelTicket}
+              onForget={forgetTicket}
+            />
+          ))}
+        </div>
+      )}
+      {ticketsLoaded &&
+        hasLoadedQueues &&
+        available.length > 0 &&
+        (saved.length ? (
+          <details className="other-queues">
+            <summary>Browse other queues</summary>
+            {queueList}
+          </details>
+        ) : (
+          <section aria-labelledby="available-heading">
+            <div className="section-heading">
+              <h2 id="available-heading">Available queues</h2>
+            </div>
+            {queueList}
+          </section>
+        ))}
+      {ticketsLoaded && hasLoadedQueues && queues.length === 0 && (
+        <section className="empty-state">
+          <h2>No services available right now.</h2>
+          <p>Check back later or ask at the service desk.</p>
+        </section>
+      )}
+      {!saved.length && ticketsLoaded && hasLoadedQueues && (
+        <div className="section-space">
+          <PollingNote />
+        </div>
+      )}
+      <details className="context-help">
+        <summary>How tickets work in this browser</summary>
+        <p>
+          No account is needed. Ticket references are saved on this device, and
+          access belongs to this browser’s guest session. Refreshing keeps your
+          ticket while the session is valid.
+        </p>
+        <p>
+          Clearing cookies or session expiry ends access. There is no sign-in or
+          ticket recovery. Staff can process existing tickets, but cannot
+          restore browser access. Removing a saved reference does not cancel the
+          ticket.
+        </p>
+        <p>
+          Queues and ticket details refresh every five seconds while this tab is
+          visible. You can also use Refresh.
+        </p>
+      </details>
+    </AppShell>
   );
 }
