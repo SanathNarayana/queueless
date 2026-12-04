@@ -21,8 +21,8 @@ try {
     .filter((n) => /^20/.test(n))
     .sort();
   const upgrade = '20261203180000_staff_auth';
-  assert.equal(migrations.at(-1), upgrade);
-  for (const migration of migrations.filter((n) => n !== upgrade))
+  assert.equal(migrations.at(-1), '20261204120000_ticket_called_at');
+  for (const migration of migrations.filter((n) => n < upgrade))
     await client.query(
       await readFile(
         new URL(migration + '/migration.sql', migrationRoot),
@@ -77,8 +77,75 @@ try {
         .rows[0].count,
       0,
     );
+  const account = randomUUID(),
+    session = randomUUID();
+  await client.query(
+    'INSERT INTO "StaffAccount" (id,email,name,"passwordHash",role,"updatedAt") VALUES ($1,$2,$3,$4,$5,NOW())',
+    [
+      account,
+      schema + '@example.test',
+      'Preserved administrator',
+      'noncredential-test-marker',
+      'ADMIN',
+    ],
+  );
+  await client.query(
+    `INSERT INTO "StaffSession" (id,"tokenHash","accountId","expiresAt") VALUES ($1,$2,$3,NOW()+INTERVAL '1 day')`,
+    [session, createHash('sha256').update(randomUUID()).digest('hex'), account],
+  );
+  await client.query(
+    'INSERT INTO "StaffQueueAssignment" ("accountId","queueId") VALUES ($1,$2)',
+    [account, queue],
+  );
+  const allTables = [
+    'Queue',
+    'Ticket',
+    'GuestSession',
+    'StaffAccount',
+    'StaffSession',
+    'StaffQueueAssignment',
+    'StaffLoginBucket',
+  ];
+  const original = [];
+  for (const table of allTables)
+    original.push(
+      (
+        await client.query(
+          `SELECT to_jsonb(t) AS row FROM "${table}" t ORDER BY to_jsonb(t)::text`,
+        )
+      ).rows,
+    );
+  await client.query(
+    await readFile(
+      new URL('20261204120000_ticket_called_at/migration.sql', migrationRoot),
+      'utf8',
+    ),
+  );
+  const preserved = [];
+  for (const table of allTables)
+    preserved.push(
+      (
+        await client.query(
+          `SELECT ${table === 'Ticket' ? "to_jsonb(t) - 'calledAt'" : 'to_jsonb(t)'} AS row FROM "${table}" t ORDER BY (${table === 'Ticket' ? "to_jsonb(t) - 'calledAt'" : 'to_jsonb(t)'})::text`,
+        )
+      ).rows,
+    );
+  assert.deepEqual(
+    preserved,
+    original,
+    'Analytics upgrade preserves every existing record and credential',
+  );
+  assert.equal(
+    (
+      await client.query(
+        'SELECT count(*)::int AS count FROM "Ticket" WHERE "calledAt" IS NOT NULL',
+      )
+    ).rows[0].count,
+    0,
+    'Historical call times remain unknown',
+  );
   console.log(
-    'PASS additive migration preserves legacy and owned tickets, all four states, queues and guest sessions',
+    'PASS additive migration preserves legacy and owned tickets, all four states, staff/guest sessions and accounts; historical calledAt remains null',
   );
 } catch {
   console.error(

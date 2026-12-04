@@ -13,6 +13,7 @@ import {
   startQueuePolling,
   retainIfEqual,
 } from "../../lib/queue-refresh";
+import { QueueAnalytics } from "../../components/QueueAnalytics";
 import { StaffAccounts } from "../../components/StaffAccounts";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
@@ -53,7 +54,9 @@ export default function StaffPage() {
   const [user, setUser] = useState<Identity | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [queuesLoaded, setQueuesLoaded] = useState(false);
-  const [workspace, setWorkspace] = useState<"desk" | "accounts">("desk");
+  const [workspace, setWorkspace] = useState<"desk" | "accounts" | "analytics">(
+    "desk",
+  );
   const [message, setMessage] = useState("");
   const [queues, setQueues] = useState<QueueSummary[]>([]);
   const [queueId, setQueueId] = useState("");
@@ -213,6 +216,16 @@ export default function StaffPage() {
     };
   }, [user, refresh, control]);
 
+  const analyticsSessionExpired = useCallback(() => {
+    control.invalidate();
+    setUser(null);
+    setQueue(null);
+    setQueues([]);
+    setQueueId("");
+    setWorkspace("desk");
+    setError("Your staff session has ended. Please sign in again.");
+  }, [control]);
+
   async function login(event: React.FormEvent) {
     event.preventDefault();
     if (authBusy.current) return;
@@ -333,6 +346,13 @@ export default function StaffPage() {
           >
             Staff accounts
           </button>
+          <button
+            type="button"
+            aria-pressed={workspace === "analytics"}
+            onClick={() => setWorkspace("analytics")}
+          >
+            Analytics
+          </button>
         </nav>
       )}
       {restoring ? (
@@ -376,6 +396,12 @@ export default function StaffPage() {
             </form>
           </section>
         </>
+      ) : workspace === "analytics" && user.role === "ADMIN" ? (
+        <QueueAnalytics
+          request={request}
+          queues={queues}
+          onSessionExpired={analyticsSessionExpired}
+        />
       ) : workspace === "accounts" && user.role === "ADMIN" ? (
         <StaffAccounts request={request} queues={queues} />
       ) : (

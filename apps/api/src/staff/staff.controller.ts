@@ -7,17 +7,22 @@ import {
   ParseUUIDPipe,
   Post,
   Req,
+  Query,
   Res,
   UseGuards,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { AnalyticsService } from './analytics.service.js';
 import { StaffGuard } from '../Queues/staff.guard.js';
 import { AdminGuard, StaffCsrfGuard } from './staff.guards.js';
 import { StaffAuthService, type StaffRequest } from './staff-auth.service.js';
 
 @Controller('staff')
 export class StaffController {
-  constructor(private readonly auth: StaffAuthService) {}
+  constructor(
+    private readonly auth: StaffAuthService,
+    private readonly analytics: AnalyticsService,
+  ) {}
   @Header('Cache-Control', 'no-store')
   @Post('login')
   @UseGuards(StaffCsrfGuard)
@@ -48,6 +53,15 @@ export class StaffController {
   @UseGuards(StaffGuard)
   queues(@Req() request: StaffRequest) {
     return this.auth.queues(request.staffSessionId);
+  }
+  @Header('Cache-Control', 'no-store')
+  @Get('analytics')
+  @UseGuards(StaffGuard, AdminGuard)
+  analyticsReport(
+    @Query() query: Record<string, unknown>,
+    @Req() request: StaffRequest,
+  ) {
+    return this.analytics.report(query, request.staffSessionId);
   }
   @Header('Cache-Control', 'no-store')
   @Get('accounts')

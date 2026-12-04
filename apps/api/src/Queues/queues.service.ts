@@ -327,6 +327,7 @@ export class QueuesService {
             },
             data: {
               status: 'CALLED',
+              calledAt: new Date(),
             },
           });
 
