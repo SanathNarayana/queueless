@@ -49,7 +49,7 @@ try {
   console.log('PASS API root and empty-database HTTP smoke tests');
 
   // Sequential execution keeps the suites' preservation fingerprints independent.
-  for (const script of ['scripts/test-guest-sessions.mjs', 'scripts/test-workflows.mjs', 'scripts/test-staff-auth.mjs']) {
+  for (const script of ['scripts/test-guest-sessions.mjs', 'scripts/test-workflows.mjs', 'scripts/test-staff-auth.mjs', 'scripts/test-analytics.mjs']) {
     const result = spawnSync(process.execPath, [script], { cwd: api, stdio: 'inherit', timeout: 120000 });
     if (result.error) throw result.error;
     assert.equal(result.status, 0, `CI suite failed: ${script}`);

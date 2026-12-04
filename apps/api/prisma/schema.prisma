@@ -55,6 +55,7 @@ model Ticket {
   guestSession GuestSession? @relation(fields: [guestSessionId], references: [id], onDelete: SetNull)
   number    Int?
   status    TicketStatus @default(WAITING)
+  calledAt  DateTime?
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
 
