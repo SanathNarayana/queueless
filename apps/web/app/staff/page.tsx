@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import {
+  AppShell,
+  Notice,
+  PageHeading,
+  PollingNote,
+  StatusBadge,
+} from "../../components/AppShell";
 import {
   QueueRefresh,
   startQueuePolling,
@@ -46,6 +52,9 @@ export default function StaffPage() {
   const [control] = useState(() => new QueueRefresh());
   const [user, setUser] = useState<Identity | null>(null);
   const [restoring, setRestoring] = useState(true);
+  const [queuesLoaded, setQueuesLoaded] = useState(false);
+  const [workspace, setWorkspace] = useState<"desk" | "accounts">("desk");
+  const [message, setMessage] = useState("");
   const [queues, setQueues] = useState<QueueSummary[]>([]);
   const [queueId, setQueueId] = useState("");
   const [queue, setQueue] = useState<StaffQueue | null>(null);
@@ -139,6 +148,7 @@ export default function StaffPage() {
         );
         if (signal.aborted) return;
         setQueues((previous) => retainIfEqual(previous, available));
+        setQueuesLoaded(true);
         const selected = available.some((q) => q.id === queueId)
           ? queueId
           : (available[0]?.id ?? "");
@@ -209,6 +219,9 @@ export default function StaffPage() {
     authBusy.current = true;
     setBusy(true);
     setError("");
+    setWorkspace("desk");
+    setMessage("");
+    setQueuesLoaded(false);
     try {
       setUser(
         await request<Identity>("/staff/login", "POST", { email, password }),
@@ -229,6 +242,9 @@ export default function StaffPage() {
     try {
       await control.waitForRead().catch(() => {});
       await request("/staff/logout", "POST");
+      setWorkspace("desk");
+      setMessage("");
+      setQueuesLoaded(false);
       setUser(null);
       setQueue(null);
       setQueues([]);
@@ -250,6 +266,11 @@ export default function StaffPage() {
     try {
       await control.waitForRead().catch(() => {});
       await request(path, "POST");
+      setMessage(
+        path.endsWith("/serve")
+          ? "Ticket marked as served."
+          : "Next ticket called.",
+      );
       setQueue(
         await request<StaffQueue>(
           `/queues/${encodeURIComponent(queueId)}/staff`,
@@ -275,29 +296,59 @@ export default function StaffPage() {
     }
   }
   return (
-    <main className="min-h-screen bg-slate-50 px-5 py-12">
-      <div className="mx-auto max-w-4xl">
-        <Link
-          href="/"
-          className="text-sm font-medium text-blue-600 hover:underline"
-        >
-          ← Customer View
-        </Link>
-        <header className="my-8">
-          <h1 className="text-4xl font-bold text-slate-900">QueueLess Staff</h1>
-          <p className="mt-2 text-slate-600">
-            Manage queues and call the next customer.
-          </p>
-        </header>
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          {restoring ? (
-            <p>Checking your session…</p>
-          ) : !user ? (
-            <form onSubmit={login} className="space-y-4">
-              <h2 className="text-lg font-semibold text-slate-900">
-                Staff sign in
-              </h2>
-              <label className="block text-sm text-slate-700">
+    <AppShell
+      active="staff"
+      identity={
+        user && (
+          <>
+            <span className="identity-name">
+              {user.name}
+              <span className="role-label">{user.role}</span>
+            </span>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => void logout()}
+            >
+              Log out
+            </button>
+          </>
+        )
+      }
+    >
+      {user?.role === "ADMIN" && (
+        <nav className="workspace-tabs" aria-label="Administrator workspace">
+          <button
+            type="button"
+            aria-pressed={workspace === "desk"}
+            onClick={() => setWorkspace("desk")}
+          >
+            Queue desk
+          </button>
+          <button
+            type="button"
+            aria-pressed={workspace === "accounts"}
+            onClick={() => setWorkspace("accounts")}
+          >
+            Staff accounts
+          </button>
+        </nav>
+      )}
+      {restoring ? (
+        <p className="loading-state" role="status">
+          Checking your staff session…
+        </p>
+      ) : !user ? (
+        <>
+          <PageHeading eyebrow="Staff workspace" title="Welcome back.">
+            Sign in to manage your assigned queues.
+          </PageHeading>
+          {error && <Notice error>{error}</Notice>}
+          <section className="login-panel" aria-labelledby="sign-in-heading">
+            <h2 id="sign-in-heading">Staff sign in</h2>
+            <form onSubmit={login}>
+              <label className="form-field">
                 Email
                 <input
                   type="email"
@@ -306,10 +357,9 @@ export default function StaffPage() {
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
                   disabled={busy}
-                  className="mt-2 block w-full rounded-lg border border-slate-300 p-3"
                 />
               </label>
-              <label className="block text-sm text-slate-700">
+              <label className="form-field">
                 Password
                 <input
                   type="password"
@@ -318,41 +368,40 @@ export default function StaffPage() {
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   disabled={busy}
-                  className="mt-2 block w-full rounded-lg border border-slate-300 p-3"
                 />
               </label>
-              <button
-                disabled={busy}
-                className="rounded-lg bg-slate-900 px-5 py-3 text-white disabled:opacity-50"
-              >
+              <button className="button button-primary" disabled={busy}>
                 {busy ? "Signing in…" : "Sign in"}
               </button>
             </form>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <p className="text-slate-700">
-                  {user.name} · {user.role}
-                </p>
-                <button
-                  disabled={busy}
-                  onClick={() => void logout()}
-                  className="text-blue-600 disabled:opacity-50"
-                >
-                  Log out
-                </button>
-              </div>
-              <label className="block text-sm font-medium text-slate-700">
-                Queue
+          </section>
+        </>
+      ) : workspace === "accounts" && user.role === "ADMIN" ? (
+        <StaffAccounts request={request} queues={queues} />
+      ) : (
+        <>
+          <PageHeading
+            eyebrow={
+              user.role === "ADMIN"
+                ? "Administrator workspace"
+                : "Staff workspace"
+            }
+            title="Queue desk."
+          />
+          {error && <Notice error>{error}</Notice>}
+          <div className="queue-toolbar">
+            {queues.length > 0 && (
+              <label className="queue-select">
+                {user.role === "ADMIN" ? "Queue" : "Assigned queue"}
                 <select
                   value={queueId}
-                  disabled={busy || !queues.length}
+                  disabled={busy}
                   onChange={(event) => {
                     control.invalidate();
                     setQueue(null);
                     setQueueId(event.target.value);
+                    setMessage("");
                   }}
-                  className="mt-2 block w-full rounded-lg border border-slate-300 p-3"
                 >
                   {queues.map((q) => (
                     <option key={q.id} value={q.id}>
@@ -361,122 +410,145 @@ export default function StaffPage() {
                   ))}
                 </select>
               </label>
-              {!queues.length && (
-                <p className="text-sm text-slate-600">
-                  No queues are assigned to your account. Contact an
-                  administrator.
-                </p>
-              )}
+            )}
+            <div className="refresh-group">
+              <PollingNote />
               <button
+                type="button"
+                className="button"
                 disabled={busy}
                 onClick={() => void refresh()}
-                className="rounded-lg bg-slate-900 px-5 py-3 text-white disabled:opacity-50"
               >
-                Refresh Queue
+                Refresh
               </button>
             </div>
-          )}
-          {error && (
-            <p
-              role="alert"
-              className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700"
-            >
-              {error}
+          </div>
+          {!queuesLoaded && !error && (
+            <p className="loading-state" role="status">
+              Loading your queues…
             </p>
           )}
-        </section>
-        {queue && (
-          <div className="mt-6 grid gap-6 md:grid-cols-2">
-            <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 className="text-lg font-semibold text-slate-900">
-                Currently Called
+          {queuesLoaded && !queues.length && (
+            <section className="empty-state">
+              <h2>
+                {user.role === "ADMIN"
+                  ? "No queues available."
+                  : "No queues assigned yet."}
               </h2>
-
-              {queue.calledTicket ? (
-                <div className="mt-6 space-y-4">
-                  <p className="text-5xl font-bold text-blue-600">
-                    {ticketLabel(queue.calledTicket)}
-                  </p>
-
-                  <span className="inline-block rounded-full bg-blue-100 px-3 py-1 text-sm font-medium text-blue-700">
-                    Called
-                  </span>
-
+              <p>
+                {user.role === "ADMIN"
+                  ? "Queues will appear here when available."
+                  : "Contact an administrator to get access to a service queue."}
+              </p>
+            </section>
+          )}
+          {queues.length > 0 && !queue && !error && (
+            <p className="loading-state" role="status">
+              Loading selected queue…
+            </p>
+          )}
+          {queue && (
+            <div className="desk-grid" aria-label={queue.queueName}>
+              <section
+                className={`called-panel ${queue.calledTicket ? "has-called" : ""}`}
+                aria-labelledby="called-heading"
+              >
+                <div className="section-heading">
+                  <h2 id="called-heading">
+                    {queue.calledTicket
+                      ? "Currently called"
+                      : "Ready for the next customer"}
+                  </h2>
+                  {queue.calledTicket && <StatusBadge status="called" />}
+                </div>
+                <p className="ticket-number" aria-live="polite">
+                  {queue.calledTicket ? ticketLabel(queue.calledTicket) : "—"}
+                </p>
+                <p className="desk-description">
+                  {queue.calledTicket
+                    ? "Called to the desk. Mark served when the visit is complete."
+                    : queue.waitingTickets.length
+                      ? `The next waiting ticket is ${ticketLabel(queue.waitingTickets[0])}.`
+                      : "No waiting customers. New tickets appear automatically."}
+                </p>
+                {queue.calledTicket ? (
                   <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={busy}
                     onClick={() =>
                       void performAction(
                         `/queues/${encodeURIComponent(queueId)}/tickets/${encodeURIComponent(queue.calledTicket!.ticketId)}/serve`,
                       )
                     }
-                    disabled={busy}
-                    className="block w-full rounded-xl bg-teal-700 px-4 py-3 font-medium text-white hover:bg-teal-800 disabled:opacity-50"
                   >
-                    Mark as Served
+                    {busy
+                      ? "Saving…"
+                      : `Mark ${ticketLabel(queue.calledTicket)} as served`}
                   </button>
-                </div>
-              ) : (
-                <p className="mt-6 text-slate-500">
-                  No ticket is currently called.
-                </p>
-              )}
-            </section>
-
-            <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 className="text-lg font-semibold text-slate-900">
-                Waiting Queue
-              </h2>
-
-              <p className="mt-2 text-sm text-slate-500">
-                {queue.waitingCount} customer(s) waiting
-              </p>
-
-              <div className="my-5 max-h-80 space-y-2 overflow-auto">
-                {queue.waitingTickets.length === 0 ? (
-                  <p className="text-sm text-slate-500">No waiting tickets.</p>
                 ) : (
-                  queue.waitingTickets.map((ticket, index) => (
-                    <div
-                      key={ticket.ticketId}
-                      className="flex items-center justify-between rounded-lg bg-slate-100 p-3"
-                    >
-                      <span className="font-semibold text-slate-900">
-                        {ticketLabel(ticket)}
-                      </span>
-                      <span className="text-sm text-slate-500">
-                        Position {index + 1}
-                      </span>
-                    </div>
-                  ))
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={busy || queue.waitingCount === 0}
+                    onClick={() =>
+                      void performAction(
+                        `/queues/${encodeURIComponent(queueId)}/call-next`,
+                      )
+                    }
+                  >
+                    {busy
+                      ? "Calling…"
+                      : queue.waitingTickets.length
+                        ? `Call next · ${ticketLabel(queue.waitingTickets[0])}`
+                        : "Call next ticket"}
+                  </button>
                 )}
-              </div>
-
-              <button
-                onClick={() =>
-                  void performAction(
-                    `/queues/${encodeURIComponent(queueId)}/call-next`,
-                  )
-                }
-                disabled={
-                  busy || !!queue.calledTicket || queue.waitingCount === 0
-                }
-                className="w-full rounded-xl bg-blue-600 px-4 py-3 font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-              >
-                {busy ? "Working..." : "Call Next Ticket"}
-              </button>
-
-              {queue.calledTicket && (
-                <p className="mt-3 text-xs text-slate-500">
-                  Finish the called ticket before calling another.
+                <p className="field-help">
+                  {queue.calledTicket
+                    ? "Serve this ticket before calling another."
+                    : "Calling a ticket does not happen automatically."}
                 </p>
-              )}
-            </section>
-          </div>
-        )}
-
-        {user?.role === "ADMIN" && (
-          <StaffAccounts request={request} queues={queues} />
-        )}
-      </div>
-    </main>
+              </section>
+              <section
+                className="waiting-panel"
+                aria-labelledby="waiting-heading"
+              >
+                <div className="section-heading">
+                  <h2 id="waiting-heading">Waiting customers</h2>
+                  <span className="status-badge">
+                    {queue.waitingCount} waiting
+                  </span>
+                </div>
+                {queue.waitingTickets.length ? (
+                  <ol className="waiting-list">
+                    {queue.waitingTickets.map((ticket, index) => (
+                      <li key={ticket.ticketId}>
+                        <span className="waiting-number">
+                          {ticketLabel(ticket)}
+                        </span>
+                        <span className="waiting-position">
+                          {index === 0
+                            ? "NEXT IN LINE"
+                            : `Position ${index + 1}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="waiting-empty">No customers are waiting.</p>
+                )}
+                <p className="field-help">Oldest waiting ticket first.</p>
+              </section>
+            </div>
+          )}
+          {message && (
+            <p className="success-message" role="status">
+              {message}
+            </p>
+          )}
+        </>
+      )}
+    </AppShell>
   );
 }
